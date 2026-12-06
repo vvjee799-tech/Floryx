@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +51,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.flowchat.app.R
 import com.flowchat.app.domain.model.ContextWindowUsage
+import com.flowchat.app.presentation.common.pressFade
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
 import java.text.NumberFormat
@@ -64,6 +66,7 @@ internal fun ContextWindowIndicator(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var lastDismissedAtMs by remember { mutableStateOf(0L) }
+    val interactionSource = remember { MutableInteractionSource() }
     LaunchedEffect(enabled) {
         if (!enabled) expanded = false
     }
@@ -97,7 +100,12 @@ internal fun ContextWindowIndicator(
             .clip(CircleShape)
             .background(if (expanded) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f) else Color.Transparent)
             .testTag("context_window_indicator")
-            .clickable(enabled = enabled, role = Role.Button) {
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                interactionSource = interactionSource,
+                indication = null
+            ) {
                 if (expanded) {
                     expanded = false
                     lastDismissedAtMs = SystemClock.uptimeMillis()
@@ -115,6 +123,7 @@ internal fun ContextWindowIndicator(
             modifier = Modifier
                 .size(16.dp)
                 .testTag("context_window_ring")
+                .pressFade(interactionSource)
         ) {
             val strokeWidth = 2.dp.toPx()
             val ringSize = Size(size.width - strokeWidth, size.height - strokeWidth)

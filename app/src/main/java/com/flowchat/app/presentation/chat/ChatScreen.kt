@@ -9,6 +9,10 @@ import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -17,6 +21,15 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.util.lerp
@@ -30,9 +43,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -43,6 +56,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.testTag
@@ -127,16 +141,13 @@ import androidx.compose.material.icons.outlined.Hub
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.VerticalDivider
@@ -247,6 +258,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Date
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -273,6 +285,7 @@ fun ChatScreen(
     onOpenTerminal: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val newChatNeedsModel by viewModel.newChatNeedsModel.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val localizedError = state.errorMessage?.let { localizedChatError(it) }
     LaunchedEffect(localizedError, state.isStreaming, state.messages.lastOrNull()?.id) {
@@ -344,7 +357,7 @@ fun ChatScreen(
     }
     val loadOlderMessages = remember(viewModel) { viewModel::loadOlderMessages }
     val drawerButton: @Composable () -> Unit = {
-        IconButton(
+        FlowIconButton(
             onClick = { scope.launch { drawerState.open() } },
             modifier = Modifier.semantics { contentDescription = openDrawerDescription }
         ) {
@@ -401,7 +414,7 @@ fun ChatScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FlowWordmark(Modifier.weight(1f))
-                                Surface(
+                                FlowIconButton(
                                     onClick = {
                                         if (drawerSearchOpen) {
                                             drawerSearchOpen = false
@@ -410,18 +423,22 @@ fun ChatScreen(
                                             drawerSearchOpen = true
                                         }
                                     },
-                                    shape = CircleShape,
-                                    color = if (drawerSearchOpen) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.surfaceContainerLowest,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.size(36.dp).testTag("history-search-toggle")
+                                    modifier = Modifier.size(FlowLayout.TouchTarget).testTag("history-search-toggle")
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            if (drawerSearchOpen) Icons.Default.Close else Icons.Outlined.Search,
-                                            contentDescription = stringResource(if (drawerSearchOpen) R.string.clear_search else R.string.search_conversations),
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (drawerSearchOpen) MaterialTheme.colorScheme.surfaceContainer
+                                            else MaterialTheme.colorScheme.surfaceContainerLowest,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    ) {
+                                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                if (drawerSearchOpen) Icons.Default.Close else Icons.Outlined.Search,
+                                                contentDescription = stringResource(if (drawerSearchOpen) R.string.clear_search else R.string.search_conversations),
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -433,7 +450,7 @@ fun ChatScreen(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                                 ) {
                                     Row(
-                                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                        Modifier.fillMaxWidth().heightIn(min = FlowLayout.TouchTarget).padding(start = 12.dp, end = 2.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
@@ -463,12 +480,14 @@ fun ChatScreen(
                                             )
                                         }
                                         if (drawerSearchQuery.isNotEmpty()) {
-                                            Icon(
-                                                Icons.Default.Close,
-                                                contentDescription = stringResource(R.string.clear_search),
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(16.dp).clickable { drawerSearchQuery = "" }
-                                            )
+                                            FlowIconButton(onClick = { drawerSearchQuery = "" }, modifier = Modifier.size(FlowLayout.TouchTarget)) {
+                                                Icon(
+                                                    Icons.Default.Close,
+                                                    contentDescription = stringResource(R.string.clear_search),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -512,7 +531,7 @@ fun ChatScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     UserProfileEntry(userName, userAvatarPath, modifier = Modifier.weight(1f))
-                                    IconButton(
+                                    FlowIconButton(
                                         onClick = { scope.launch { drawerState.close(); onOpenAppSettings() } },
                                         modifier = Modifier.size(40.dp)
                                     ) {
@@ -587,7 +606,7 @@ fun ChatScreen(
                                     Text(stringResource(R.string.review_task_confirmation))
                                 }
                             }
-                            IconButton(
+                            FlowIconButton(
                                 onClick = onOpenConversationSettings,
                                 enabled = state.currentConversation != null,
                                 modifier = Modifier.testTag("conversation-settings-button")
@@ -655,15 +674,19 @@ fun ChatScreen(
                 if (state.messages.isEmpty() && !state.isStreaming) {
                     ChatWelcome(enabled = state.currentConversation != null,
                         modifier = Modifier.weight(1f),
-                        onStart = {
-                            if (state.providers.any { it.baseUrl.isNotBlank() && it.defaultModel.isNotBlank() }) viewModel.newConversation()
-                            else onOpenProviders()
-                        },
-                        startLabel = stringResource(if (state.providers.any { it.baseUrl.isNotBlank() && it.defaultModel.isNotBlank() })
-                            R.string.new_chat else R.string.provider_configuration),
+                        onStart = viewModel::newConversation,
+                        startLabel = stringResource(R.string.new_chat),
                         appAppearance = appAppearance)
-                } else MessageList(messages = state.messages, assistantAvatarPath = state.currentConversation?.assistantAvatarPath, userAvatarPath = userAvatarPath, showAvatars = state.currentConversation?.showAvatars == true, modifier = Modifier.weight(1f), hasOlderMessages = state.hasOlderMessages, onLoadOlder = loadOlderMessages,
-                    statusKey = null, statusContent = null)
+                } else {
+                    val canRecover = !state.isStreaming && (state.taskRecovery != null || state.taskBudgetPaused ||
+                        state.deviceTaskPaused || state.interruptedTask && state.taskStopReason != "ended_by_user")
+                    MessageList(messages = state.messages, assistantAvatarPath = state.currentConversation?.assistantAvatarPath,
+                        userAvatarPath = userAvatarPath, showAvatars = state.currentConversation?.showAvatars == true,
+                        modifier = Modifier.weight(1f), hasOlderMessages = state.hasOlderMessages, onLoadOlder = loadOlderMessages,
+                        statusKey = state.taskRunId?.takeIf { canRecover }, statusContent = if (canRecover) ({
+                            ChatRecoveryActions(state, viewModel)
+                        }) else null)
+                }
             }
         }
     }
@@ -689,28 +712,87 @@ fun ChatScreen(
         )
     }
 
-    conversationPendingDelete?.let { conversation ->
+    if (newChatNeedsModel) {
         AlertDialog(
-            onDismissRequest = { conversationPendingDelete = null },
-            title = { Text(stringResource(R.string.delete_conversation_title)) },
-            text = { Text(stringResource(R.string.delete_conversation_message)) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.deleteConversation(conversation.id)
-                        conversationPendingDelete = null
-                    }
-                ) {
-                    Text(stringResource(R.string.delete))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { conversationPendingDelete = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
+            onDismissRequest = viewModel::dismissNewChatNeedsModel,
+            title = { Text(stringResource(R.string.provider_configuration)) },
+            text = { Text(stringResource(R.string.new_chat_model_required)) },
+            confirmButton = { TextButton(onClick = { viewModel.dismissNewChatNeedsModel(); onOpenProviders() }) {
+                Text(stringResource(R.string.model_provider_configuration))
+            } },
+            dismissButton = { TextButton(onClick = viewModel::dismissNewChatNeedsModel) { Text(stringResource(R.string.cancel)) } }
         )
     }
+
+    conversationPendingDelete?.let { conversation ->
+        DeleteConversationDialog(conversation.id, viewModel) { conversationPendingDelete = null }
+    }
+}
+
+@Composable
+private fun DeleteConversationDialog(owner: String, viewModel: ChatViewModel, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var outputs by remember(owner) { mutableStateOf<Set<String>?>(null) }
+    var busy by remember(owner) { mutableStateOf(false) }
+    var notice by remember(owner) { mutableStateOf<String?>(null) }
+    val changedMessage = stringResource(R.string.delete_conversation_outputs_changed)
+    val waitingMessage = stringResource(R.string.delete_conversation_workspace_busy)
+    val savedMessage = stringResource(R.string.delete_conversation_outputs_saved)
+    suspend fun reload() {
+        outputs = viewModel.unsavedConversationOutputs(owner).map { it.localPath }.toSet()
+    }
+    fun perform(action: suspend () -> Unit) {
+        busy = true
+        scope.launch {
+            try { action() }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { notice = if (error.message == "workspace_wait_for_commands") waitingMessage else error.message }
+            finally { busy = false }
+        }
+    }
+    LaunchedEffect(owner) {
+        try { reload() }
+        catch (cancelled: CancellationException) { throw cancelled }
+        catch (error: Exception) { notice = error.message }
+    }
+    val count = outputs?.size ?: 0
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() },
+        title = { Text(stringResource(R.string.delete_conversation_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.delete_conversation_message))
+                if (count > 0) Text(androidx.compose.ui.res.pluralStringResource(R.plurals.delete_conversation_unsaved, count, count))
+                notice?.let { Text(it) }
+                if (busy || outputs == null && notice == null) androidx.compose.material3.LinearProgressIndicator()
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy && outputs != null, onClick = {
+                val reviewed = requireNotNull(outputs)
+                perform {
+                    try { viewModel.deleteConversation(owner, reviewed); onClose() }
+                    catch (_: com.flowchat.app.domain.repository.WorkspaceOutputsChanged) {
+                        reload()
+                        notice = changedMessage
+                    }
+                }
+            }) { Text(stringResource(if (count > 0) R.string.delete_conversation_discard else R.string.delete)) }
+        },
+        dismissButton = {
+            Row {
+                TextButton(enabled = !busy, onClick = onClose) { Text(stringResource(R.string.cancel)) }
+                if (count > 0) TextButton(enabled = !busy, onClick = {
+                    val reviewed = requireNotNull(outputs)
+                    perform {
+                        val batch = viewModel.saveConversationOutputs(owner, reviewed)
+                        reload()
+                        notice = batch.errors.takeIf { it.isNotEmpty() }?.joinToString("\n") ?: savedMessage
+                    }
+                }) { Text(stringResource(R.string.delete_conversation_save_outputs)) }
+            }
+        }
+    )
 }
 
 @Composable
@@ -720,6 +802,7 @@ internal fun localizedChatError(message: String): String =
         "Conversation not found." -> stringResource(R.string.conversation_not_found)
         "Shared text destination changed. Remove the attachment and share again." -> stringResource(R.string.share_text_send_changed)
         "Provider not found." -> stringResource(R.string.provider_not_found)
+        "Provider is disabled." -> stringResource(R.string.new_chat_model_required)
         "Provider configuration is invalid." -> stringResource(R.string.provider_configuration_invalid)
         "Provider returned an empty response." -> stringResource(R.string.empty_response_message)
         "Image attachment unavailable. Please attach the image again." -> stringResource(R.string.image_reattach)
@@ -755,11 +838,12 @@ private fun DrawerNavRow(
     testTag: String,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 38.dp)
             .testTag(testTag)
-            .clip(RoundedCornerShape(11.dp))
-            .clickable(onClick = onClick)
+            .roundedPress(interactionSource, RoundedCornerShape(11.dp))
+            .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -840,6 +924,7 @@ internal fun AppSettingsScreen(
     onProfileNameChange: (String) -> Unit = {},
     onProfileAvatarChange: (String) -> Unit = {},
     onUsageTrackingChange: (Boolean) -> Unit = {},
+    onBehaviorPolicyChange: (Boolean) -> Unit = {},
     onOpenWorkspace: () -> Unit = {},
     workspaceName: String? = null,
     onBackgroundExecutionChange: (Boolean) -> Unit = {},
@@ -913,13 +998,10 @@ internal fun AppSettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 EditableAvatar(userAvatarPath, assistant = false, enabled = !avatarLoading,
                     onClick = { avatarPicker.launch("image/*") }, tag = "user")
-                Column(Modifier.weight(1f)) {
-                    Text(userName, style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.edit_profile_name)) { editingName = true }
-                            .padding(vertical = 10.dp).testTag("profile_name"))
+                EditableName(userName, stringResource(R.string.edit_profile_name), "profile_name", Modifier.weight(1f)) {
+                    editingName = true
                 }
-                IconButton(onClick = { editingName = true }) {
+                FlowIconButton(onClick = { editingName = true }) {
                     Icon(Icons.Outlined.Edit, stringResource(R.string.edit_profile_name), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -947,6 +1029,13 @@ internal fun AppSettingsScreen(
                 onPhotoAnswerChange, Modifier.testTag("photo_answer_enabled"))
             FlowToggleRow(stringResource(R.string.usage_enable), null, appSettings.usageTrackingEnabled,
                 onUsageTrackingChange, Modifier.testTag("usage_tracking"))
+            FlowToggleRow(
+                stringResource(R.string.behavior_policy_title),
+                stringResource(R.string.behavior_policy_subtitle),
+                appSettings.behaviorPolicyEnabled,
+                onBehaviorPolicyChange,
+                Modifier.testTag("behavior_policy")
+            )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SettingsGroup(title = stringResource(R.string.settings_preferences)) {
                 SettingsRow(title = stringResource(R.string.appearance_and_language),
@@ -1020,7 +1109,7 @@ internal fun DeviceAssistantScreen(
         title = stringResource(R.string.device_assistant),
         onBack = onDismiss,
         actions = {
-            IconButton(onClick = onRefreshShizuku, modifier = Modifier.testTag("device_refresh")) {
+            FlowIconButton(onClick = onRefreshShizuku, modifier = Modifier.testTag("device_refresh")) {
                 Icon(Icons.Outlined.Refresh, stringResource(R.string.device_refresh_status), Modifier.size(20.dp))
             }
         }
@@ -1171,12 +1260,13 @@ private fun SettingsSelectionOptionRow(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
             .heightIn(min = 56.dp)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .selectable(selected = selected, interactionSource = interactionSource, indication = null,
+                role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1187,7 +1277,7 @@ private fun SettingsSelectionOptionRow(
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurface
         )
-        RadioButton(selected = selected, onClick = null)
+        RadioButton(selected = selected, onClick = null, modifier = Modifier.pressFade(interactionSource))
     }
 }
 
@@ -1403,7 +1493,11 @@ private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> 
 @Composable
 private fun SettingsRow(title: String, trailingText: String? = null, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val stackValue = LocalDensity.current.fontScale > 1.3f
-    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(onClick = onClick).padding(vertical = 12.dp),
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp)
+        .roundedPress(interactionSource, RoundedCornerShape(12.dp))
+        .clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
+        .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
@@ -1473,6 +1567,19 @@ internal fun MessageBubble(message: Message, assistantAvatarPath: String?, userA
     } else {
         assistantMaxWidth
     }
+    val messageActionsLabel = stringResource(R.string.message_actions)
+    val messageLongPress = if (copyText.isNotBlank()) {
+        Modifier.pointerInput(message.id) {
+            detectTapGestures(onLongPress = { showMessageActions = true })
+        }.semantics(mergeDescendants = true) {
+            onLongClick(label = messageActionsLabel) {
+                showMessageActions = true
+                true
+            }
+        }
+    } else {
+        Modifier
+    }
     val messageContent: @Composable () -> Unit = {
         Box(modifier = Modifier.widthIn(max = bubbleMaxWidth)) {
             val bubbleCard: @Composable () -> Unit = {
@@ -1480,14 +1587,7 @@ internal fun MessageBubble(message: Message, assistantAvatarPath: String?, userA
                     Card(
                         modifier = Modifier
                             .widthIn(min = 56.dp, max = bubbleMaxWidth)
-                            .combinedClickable(
-                                onClick = {},
-                                onLongClick = {
-                                    if (copyText.isNotBlank()) {
-                                        showMessageActions = true
-                                    }
-                                }
-                            ),
+                            .then(messageLongPress),
                         shape = bubbleShape,
                         colors = CardDefaults.cardColors(
                             containerColor = bubbleColor,
@@ -1521,13 +1621,72 @@ internal fun MessageBubble(message: Message, assistantAvatarPath: String?, userA
                 }
             }
             val showAssistantActions = !isUser && !isCommentary && copyText.isNotBlank() && message.status != MessageStatus.Streaming
+            var copied by remember(message.id) { mutableStateOf(false) }
+            LaunchedEffect(copied) {
+                if (copied) {
+                    kotlinx.coroutines.delay(1500)
+                    copied = false
+                }
+            }
+            val copySurfaceColor by androidx.compose.animation.animateColorAsState(
+                targetValue = if (copied) MaterialTheme.colorScheme.tertiaryContainer else Color.Transparent,
+                animationSpec = tween(180),
+                label = "copySurface"
+            )
+            val copyContentColor by androidx.compose.animation.animateColorAsState(
+                targetValue = if (copied) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = tween(180),
+                label = "copyTint"
+            )
             val assistantActionButtons: @Composable () -> Unit = {
-                Row {
-                    IconButton(onClick = { clipboardManager.setText(AnnotatedString(copyText)) }) {
-                        Icon(Icons.Outlined.ContentCopy, stringResource(R.string.copy_message), Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    val copyInteraction = remember { MutableInteractionSource() }
+                    Surface(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(copyText))
+                            copied = true
+                        },
+                        shape = CircleShape,
+                        color = copySurfaceColor,
+                        contentColor = copyContentColor,
+                        interactionSource = copyInteraction,
+                        modifier = Modifier.heightIn(min = 36.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = if (copied) 10.dp else 8.dp, vertical = 6.dp)
+                                .pressFade(copyInteraction),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AnimatedContent(
+                                targetState = copied,
+                                transitionSpec = {
+                                    (fadeIn(tween(150)) + scaleIn(initialScale = 0.78f, animationSpec = tween(180)))
+                                        .togetherWith(fadeOut(tween(110)) + scaleOut(targetScale = 0.85f, animationSpec = tween(110)))
+                                },
+                                label = "copyIcon"
+                            ) { isCopied ->
+                                Icon(
+                                    imageVector = if (isCopied) Icons.Default.Check else Icons.Outlined.ContentCopy,
+                                    contentDescription = stringResource(if (isCopied) R.string.copied_message else R.string.copy_message),
+                                    modifier = Modifier.size(18.dp),
+                                    tint = copyContentColor
+                                )
+                            }
+                            AnimatedVisibility(
+                                visible = copied,
+                                enter = fadeIn(tween(160)) + expandHorizontally(tween(180)),
+                                exit = fadeOut(tween(130)) + shrinkHorizontally(tween(150))
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.copied_message),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = copyContentColor
+                                )
+                            }
+                        }
                     }
-                    IconButton(onClick = { showMessageActions = true }) {
+                    FlowIconButton(onClick = { showMessageActions = true }) {
                         Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.message_actions), Modifier.size(20.dp),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -1553,14 +1712,14 @@ internal fun MessageBubble(message: Message, assistantAvatarPath: String?, userA
                 expanded = showMessageActions,
                 onDismissRequest = { showMessageActions = false }
             ) {
-                DropdownMenuItem(
+                FlowDropdownMenuItem(
                     text = { Text(stringResource(R.string.copy_message)) },
                     onClick = {
                         clipboardManager.setText(AnnotatedString(copyText))
                         showMessageActions = false
                     }
                 )
-                DropdownMenuItem(
+                FlowDropdownMenuItem(
                     text = { Text(stringResource(R.string.select_text)) },
                     onClick = {
                         showMessageActions = false
@@ -1646,11 +1805,12 @@ private fun AttachmentMessagePreview(name: String) {
 @Composable
 internal fun ToolCallBubble(message: Message) {
     var commandExpanded by remember(message.id) { mutableStateOf(false) }
-    val context = LocalContext.current
     val lines = remember(message.content) { message.content.lines() }
     val toolName = lines.firstOrNull()?.takeIf { it.isNotBlank() }.orEmpty()
     val action = localizedToolAction(toolName)
     val detail = lines.drop(1).joinToString(separator = "\n").takeIf { it.isNotBlank() }
+    val interactionSource = remember { MutableInteractionSource() }
+    val expandLabel = stringResource(if (commandExpanded) R.string.thinking_collapse else R.string.thinking_expand)
     val titleRes = when (message.status) {
         MessageStatus.Streaming -> R.string.tool_action_running
         MessageStatus.Complete -> R.string.tool_action_complete
@@ -1666,61 +1826,68 @@ internal fun ToolCallBubble(message: Message) {
         else -> MaterialTheme.colorScheme.tertiary
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Start
-    ) {
-        Column(modifier = Modifier.widthIn(max = 560.dp)) {
-            Card(
-                modifier = Modifier.clickable { commandExpanded = !commandExpanded },
-                shape = RoundedCornerShape(10.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.Transparent,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-            ) {
-                Row(
-                    modifier = Modifier.heightIn(min = 48.dp).padding(vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(accentColor, CircleShape)
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = stringResource(titleRes, action),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Icon(Icons.Default.KeyboardArrowDown, stringResource(if (commandExpanded) R.string.thinking_collapse else R.string.thinking_expand),
-                            Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (message.status == MessageStatus.Streaming && toolName == "run_command") {
-                            Regex("elapsed=(\\d+)s").find(detail.orEmpty())?.groupValues?.get(1)?.toLongOrNull()?.let { seconds ->
-                                Text(stringResource(R.string.tool_running_elapsed, seconds),
-                                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                        if (detail != null && commandExpanded) {
-                            Text(
-                                text = localizedDeviceToolDetail(detail),
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = Int.MAX_VALUE,
-                                overflow = TextOverflow.Ellipsis,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                        }
-                    }
-                }
+    Column(Modifier.widthIn(max = 560.dp)) {
+        val toggleDetails = if (detail != null) {
+            Modifier.clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = expandLabel,
+                onClick = { commandExpanded = !commandExpanded }
+            )
+        } else {
+            Modifier
+        }
+        val toolChevronRotation by animateFloatAsState(
+            targetValue = if (commandExpanded) 180f else 0f,
+            animationSpec = tween(220, easing = FastOutSlowInEasing),
+            label = "toolChevron"
+        )
+        Row(
+            modifier = Modifier.heightIn(min = FlowLayout.TouchTarget).then(toggleDetails).padding(vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BloomToolStatusIndicator(status = message.status, accentColor = accentColor)
+            Text(
+                text = stringResource(titleRes, action),
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (message.status == MessageStatus.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (detail != null) {
+                Icon(
+                    Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp).pressFade(interactionSource)
+                        .rotate(toolChevronRotation),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-
+        }
+        if (message.status == MessageStatus.Streaming && toolName == "run_command") {
+            Regex("elapsed=(\\d+)s").find(detail.orEmpty())?.groupValues?.get(1)?.toLongOrNull()?.let { seconds ->
+                Text(
+                    stringResource(R.string.tool_running_elapsed, seconds),
+                    modifier = Modifier.padding(start = 16.dp, bottom = 3.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (detail != null) {
+            AnimatedVisibility(
+                visible = commandExpanded,
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130))
+            ) {
+                Text(
+                    text = localizedDeviceToolDetail(detail),
+                    modifier = Modifier.padding(start = 24.dp, bottom = 9.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -1736,37 +1903,66 @@ internal fun ReasoningBubble(message: Message, maxWidth: Dp) {
         else -> stringResource(R.string.thinking_done, elapsedSeconds)
     }
 
-    Card(
-        modifier = Modifier
-            .widthIn(min = 160.dp, max = maxWidth)
-            .heightIn(min = 48.dp)
-            .clickable { expanded = !expanded },
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = Color.Transparent,
-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(Modifier.padding(vertical = 10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+    val interactionSource = remember { MutableInteractionSource() }
+    val expandLabel = stringResource(if (expanded) R.string.thinking_collapse else R.string.thinking_expand)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "reasoningChevron"
+    )
+    val quoteRuleColor = MaterialTheme.colorScheme.outlineVariant
+    Column(Modifier.widthIn(min = 160.dp, max = maxWidth)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = FlowLayout.TouchTarget)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClickLabel = expandLabel,
+                    onClick = { expanded = !expanded }
                 )
-                Icon(Icons.Default.KeyboardArrowDown,
-                    stringResource(if (expanded) R.string.thinking_collapse else R.string.thinking_expand),
-                    Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                .padding(vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isStillThinking) {
+                BloomSpinnerFlower(size = 17.dp)
+            } else {
+                BloomSettledMark(size = 16.dp, stopped = message.status == MessageStatus.Stopped)
             }
-            if (expanded) {
-                Spacer(Modifier.size(8.dp))
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Icon(
+                Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp).pressFade(interactionSource).rotate(chevronRotation),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
+        ) {
+            SelectionContainer {
                 Text(
                     text = message.reasoningContent,
+                    modifier = Modifier
+                        .padding(top = 4.dp, bottom = 10.dp)
+                        .drawBehind {
+                            drawLine(
+                                color = quoteRuleColor,
+                                start = Offset(0f, 2.dp.toPx()),
+                                end = Offset(0f, size.height - 2.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        .padding(start = 12.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1790,47 +1986,7 @@ private fun attachmentErrorMessage(context: Context, error: Throwable): String =
 
 @Composable
 private fun StreamingJumpingDots(modifier: Modifier = Modifier) {
-    val transition = rememberInfiniteTransition(label = "streamingJumpingDots")
-    val progress by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "streamingJumpingProgress"
-    )
-    val dotColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val phaseOffsets = listOf(0f, 0.18f, 0.36f)
-
-    Canvas(modifier = modifier.size(width = 42.dp, height = 22.dp)) {
-        val dotRadius = 3.dp.toPx()
-        val jumpHeight = dotRadius * 2.2f
-        val spacing = dotRadius * 3.2f
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val centers = listOf(
-            center.copy(x = center.x - spacing),
-            center,
-            center.copy(x = center.x + spacing)
-        )
-
-        centers.forEachIndexed { index, dotCenter ->
-            val phase = (progress - phaseOffsets[index] + 1f) % 1f
-            val jump = if (phase < 0.5f) {
-                1f - kotlin.math.abs(phase - 0.25f) / 0.25f
-            } else {
-                0f
-            }
-            val radius = dotRadius * (1f + (jump * 0.18f))
-            val alpha = 0.45f + (jump * 0.55f)
-
-            drawCircle(
-                color = dotColor.copy(alpha = alpha),
-                radius = radius,
-                center = dotCenter.copy(y = dotCenter.y - (jumpHeight * jump))
-            )
-        }
-    }
+    BloomWaitingFlower(modifier = modifier.padding(vertical = 2.dp))
 }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
@@ -1940,31 +2096,28 @@ internal fun MessageComposer(
         if (pendingAttachment?.imagePath != null) {
             ImageAttachmentPreview(pendingAttachment.name, pendingAttachment.imagePath, compact = true, onRemove = onClearAttachment)
         } else if (pendingAttachment != null) {
-            AssistChip(
-                onClick = {},
-                label = {
+            Surface(
+                modifier = Modifier.widthIn(max = 280.dp).padding(vertical = 2.dp),
+                shape = RoundedCornerShape(8.dp),
+                color = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = pendingAttachment.name,
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.InsertDriveFile,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                trailingIcon = {
-                    IconButton(onClick = onClearAttachment, modifier = Modifier.size(48.dp)) {
-                        Icon(Icons.Default.Close,
-                            contentDescription = stringResource(R.string.remove_attachment),
-                            modifier = Modifier.size(18.dp))
+                    FlowIconButton(onClick = onClearAttachment, modifier = Modifier.size(FlowLayout.TouchTarget)) {
+                        Icon(Icons.Default.Close, stringResource(R.string.remove_attachment), Modifier.size(18.dp))
                     }
-                },
-                modifier = Modifier.widthIn(max = 280.dp)
-            )
+                }
+            }
         }
     }
 
@@ -2025,7 +2178,7 @@ internal fun MessageComposer(
     }
 
     val attachmentButton: @Composable () -> Unit = {
-        IconButton(onClick = onPickAttachment, enabled = enabled && !isStreaming && !isAttachmentLoading,
+        FlowIconButton(onClick = onPickAttachment, enabled = enabled && !isStreaming && !isAttachmentLoading,
             modifier = Modifier.size(44.dp)) {
             Icon(Icons.Default.Add, stringResource(R.string.upload_file), Modifier.size(21.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2034,7 +2187,7 @@ internal fun MessageComposer(
 
     val calendarCorrectionButton: @Composable () -> Unit = {
         if (isStreaming && enabled && onCorrectCalendarTime != null) {
-            IconButton(onClick = onCorrectCalendarTime,
+            FlowIconButton(onClick = onCorrectCalendarTime,
                 enabled = value.isNotBlank() && pendingAttachment == null && !isAttachmentLoading,
                 modifier = Modifier.size(44.dp)) {
                 Icon(Icons.Outlined.Edit, stringResource(R.string.correct_calendar_time), Modifier.size(20.dp))
@@ -2043,16 +2196,35 @@ internal fun MessageComposer(
     }
 
     val sendStopButton: @Composable () -> Unit = {
-        IconButton(onClick = if (isStreaming) onStop else ::submitMessage,
-            enabled = (enabled && hasInput && !isAttachmentLoading) || isStreaming,
-            modifier = Modifier.size(44.dp).semantics { contentDescription = sendDescription }) {
-            Box(Modifier.size(36.dp).clip(CircleShape).background(when {
+        val sendBgColor by animateColorAsState(
+            targetValue = when {
                 isStreaming -> MaterialTheme.colorScheme.primary
                 enabled && hasInput -> MaterialTheme.colorScheme.primary
                 else -> MaterialTheme.colorScheme.surfaceContainerHigh
-            }), contentAlignment = Alignment.Center) {
-                Icon(if (isStreaming) Icons.Default.Stop else Icons.Default.ArrowUpward, null,
-                    tint = sendIconColor, modifier = Modifier.size(19.dp))
+            },
+            animationSpec = tween(180),
+            label = "sendStopBg"
+        )
+        FlowIconButton(onClick = if (isStreaming) onStop else ::submitMessage,
+            enabled = (enabled && hasInput && !isAttachmentLoading) || isStreaming,
+            modifier = Modifier.size(44.dp).semantics { contentDescription = sendDescription }) {
+            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                if (isStreaming) {
+                    BloomSendStreamingRing(Modifier.size(44.dp))
+                }
+                Box(Modifier.size(36.dp).clip(CircleShape).background(sendBgColor), contentAlignment = Alignment.Center) {
+                    AnimatedContent(
+                        targetState = isStreaming,
+                        transitionSpec = {
+                            (fadeIn(tween(150)) + scaleIn(initialScale = 0.78f, animationSpec = tween(170)))
+                                .togetherWith(fadeOut(tween(110)) + scaleOut(targetScale = 0.85f, animationSpec = tween(110)))
+                        },
+                        label = "sendStopIcon"
+                    ) { streaming ->
+                        Icon(if (streaming) Icons.Default.Stop else Icons.Default.ArrowUpward, null,
+                            tint = sendIconColor, modifier = Modifier.size(19.dp))
+                    }
+                }
             }
         }
     }
@@ -2122,7 +2294,7 @@ internal fun MessageComposer(
                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                    if (navigationButton != null) key("composer-nav") { navigationButton() }
                    attachmentButton()
-                   IconButton(onClick = { showCompactOptions = true },
+                   FlowIconButton(onClick = { showCompactOptions = true },
                        modifier = Modifier.size(44.dp).testTag("composer-options")) {
                        Icon(Icons.Outlined.Tune, stringResource(R.string.chat_options), Modifier.size(20.dp),
                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -2352,6 +2524,7 @@ private fun ModelSwitchButton(
         else -> thinkingEffortLabel(thinkingSupport.normalize(thinkingEffort))
     }
     val labelStyle = if (inline) MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp) else MaterialTheme.typography.labelMedium
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         shape = CircleShape,
         color = if (inline) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -2362,10 +2535,12 @@ private fun ModelSwitchButton(
         Row(
             modifier = Modifier
                 .heightIn(min = if (inline) 40.dp else 34.dp)
-                .clip(CircleShape)
                 .testTag("model-switch")
                 .semantics { contentDescription = switchModelDescription }
-                .clickable(enabled = enabled, onClick = onClick)
+                .then(if (inline) Modifier else Modifier.roundedPress(interactionSource, CircleShape))
+                .clickable(interactionSource = interactionSource, indication = null, enabled = enabled,
+                    role = Role.Button, onClick = onClick)
+                .then(if (inline) Modifier.pressFade(interactionSource) else Modifier)
                 .padding(
                     start = if (inline) 4.dp else 10.dp,
                     end = if (inline) 4.dp else 8.dp,
@@ -2447,14 +2622,14 @@ private fun ModelSwitchSheet(
                 if (providers.firstOrNull { it.id == id }?.conversationModels != null) return@forEach
                 val name = providers.firstOrNull { it.id == id }?.displayName ?: "Gemini"
                 if (options is ProviderModelOptions.Loading) {
-                    DropdownMenuItem(enabled = false, onClick = {}, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, text = {
+                    FlowDropdownMenuItem(enabled = false, onClick = {}, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, text = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             androidx.compose.material3.CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             Text(stringResource(R.string.provider_models_loading, name))
                         }
                     })
                 } else if (options is ProviderModelOptions.Failed) {
-                    DropdownMenuItem(onClick = onRetry, modifier = Modifier.testTag("model-list-retry").semantics { liveRegion = LiveRegionMode.Polite }, text = {
+                    FlowDropdownMenuItem(onClick = onRetry, modifier = Modifier.testTag("model-list-retry").semantics { liveRegion = LiveRegionMode.Polite }, text = {
                         Column {
                             Text(stringResource(R.string.provider_models_failed, name), color = MaterialTheme.colorScheme.error)
                             Text(stringResource(R.string.retry), style = MaterialTheme.typography.labelMedium)
@@ -2463,7 +2638,7 @@ private fun ModelSwitchSheet(
                 }
             }
             modelOptions.forEach { option ->
-                DropdownMenuItem(
+                FlowDropdownMenuItem(
                     modifier = Modifier.testTag("conversation-option-${option.provider.id}-${option.modelName}"),
                     text = {
                         Row(
@@ -2741,13 +2916,11 @@ internal fun ConversationSettingsScreen(
                 horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 EditableAvatar(assistantAvatarPath, assistant = true, enabled = !avatarLoading,
                     onClick = { avatarPicker.launch("image/*") }, tag = "assistant")
-                Column(Modifier.weight(1f)) {
-                    Text(assistantName.ifBlank { stringResource(R.string.assistant_name) }, style = MaterialTheme.typography.titleSmall,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.assistant_name)) { editingName = true }
-                            .padding(vertical = 10.dp).testTag("assistant_name"))
+                val assistantLabel = stringResource(R.string.assistant_name)
+                EditableName(assistantName.ifBlank { assistantLabel }, assistantLabel, "assistant_name", Modifier.weight(1f)) {
+                    editingName = true
                 }
-                IconButton(onClick = { editingName = true }) {
+                FlowIconButton(onClick = { editingName = true }) {
                     Icon(Icons.Outlined.Edit, stringResource(R.string.assistant_name), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -2798,13 +2971,29 @@ internal fun ConversationSettingsScreen(
 }
 
 @Composable
+private fun EditableName(name: String, editLabel: String, testTag: String, modifier: Modifier, onClick: () -> Unit) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Text(
+        name,
+        style = MaterialTheme.typography.titleSmall,
+        modifier = modifier.heightIn(min = FlowLayout.TouchTarget).testTag(testTag)
+            .clickable(interactionSource = interactionSource, indication = null, role = Role.Button,
+                onClickLabel = editLabel, onClick = onClick)
+            .padding(vertical = 10.dp).pressFade(interactionSource)
+    )
+}
+
+@Composable
 private fun EditableAvatar(
     avatarPath: String?, assistant: Boolean, enabled: Boolean, onClick: () -> Unit, tag: String
 ) {
     val description = stringResource(if (assistant) R.string.assistant_avatar else R.string.edit_profile_avatar)
+    val interactionSource = remember { MutableInteractionSource() }
     Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(44.dp).clip(CircleShape).clickable(enabled = enabled, role = Role.Button,
-            onClickLabel = description, onClick = onClick).testTag("${tag}_avatar")) {
+        Box(Modifier.size(44.dp).roundedPress(interactionSource, CircleShape)
+            .clickable(interactionSource = interactionSource, indication = null, enabled = enabled, role = Role.Button,
+                onClickLabel = description, onClick = onClick)
+            .testTag("${tag}_avatar")) {
             if (assistant) AssistantAvatar(avatarPath = avatarPath, size = 44.dp) else ProfileAvatar(avatarPath = avatarPath, size = 44.dp)
         }
         if (assistant) AvatarEditButton(onClick, description,
@@ -2820,15 +3009,17 @@ private fun AvatarEditButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .size(48.dp)
-            .clip(CircleShape)
             .semantics { this.contentDescription = contentDescription }
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(interactionSource = interactionSource, indication = null, enabled = enabled,
+                role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Box(Modifier.size(20.dp).background(MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(20.dp).pressFade(interactionSource).background(MaterialTheme.colorScheme.primary, CircleShape),
+            contentAlignment = Alignment.Center) {
             Icon(Icons.Outlined.Edit, null, Modifier.size(12.dp), tint = MaterialTheme.colorScheme.onPrimary)
         }
     }

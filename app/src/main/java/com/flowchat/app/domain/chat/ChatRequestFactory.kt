@@ -17,7 +17,8 @@ object ChatRequestFactory {
         thinkingFormat: String? = null,
         relevantMemories: List<String> = emptyList(),
         imageAttachments: Map<String, ChatImage> = emptyMap(),
-        checkpoint: TaskCheckpoint? = null
+        checkpoint: TaskCheckpoint? = null,
+        includeBehaviorPolicy: Boolean = true
     ): ChatRequest {
         val context = transientSystemContext?.trim()
             ?.takeIf { it.isNotEmpty() }
@@ -54,10 +55,16 @@ object ChatRequestFactory {
 
         val apiMessages = buildList {
             val prompt = conversation.systemPrompt.trim()
-            add(ChatRequestMessage(role = MessageRole.System.apiRole, content = buildString {
-                append(ReplyPolicy.instructions)
-                if (prompt.isNotEmpty()) append("\n\n").append(prompt.asConversationSystemPrompt())
-            }))
+            val systemContent = buildString {
+                if (includeBehaviorPolicy) append(ReplyPolicy.instructions)
+                if (prompt.isNotEmpty()) {
+                    if (isNotEmpty()) append("\n\n")
+                    append(prompt.asConversationSystemPrompt())
+                }
+            }
+            if (systemContent.isNotEmpty()) {
+                add(ChatRequestMessage(role = MessageRole.System.apiRole, content = systemContent))
+            }
             checkpoint?.takeIf { it.conversationId == conversation.id }?.let {
                 add(ChatRequestMessage("assistant", it.asContext(), historical = true))
             }

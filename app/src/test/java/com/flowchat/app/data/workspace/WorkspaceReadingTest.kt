@@ -551,6 +551,20 @@ class WorkspaceReadingTest {
         assertFalse(partialGuidance.contains("eof=true"))
     }
 
+    @Test
+    fun withContextPrependsSystemMessageWhenRequestHasNoInitialSystemMessage() {
+        val request = ChatRequest(
+            model = "test",
+            messages = listOf(ChatRequestMessage("user", "Inspect workspace")),
+            temperature = 1.0,
+            topP = 1.0,
+            maxTokens = null
+        )
+        val updated = WorkspaceToolDefinitions.withContext(request, location)
+        assertEquals(listOf("system", "user"), updated.messages.map { it.role })
+        assertTrue(updated.messages.first().content.orEmpty().contains("[Selected phone workspace]"))
+    }
+
     private class Sources(private val root: File) : WorkspaceFileAccess {
         var wholeReads = 0; var bytesRead = 0; var opened = 0; var closed = 0
         var generation = 1; var versionAvailable = true; var streaming = false; var permitted = true; var noProgress = false

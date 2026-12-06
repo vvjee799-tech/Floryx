@@ -1,6 +1,7 @@
 package com.flowchat.app.presentation.chat
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -29,6 +31,7 @@ import com.flowchat.app.data.preferences.AppSettings
 import com.flowchat.app.domain.device.AccessibilityConnectionState
 import com.flowchat.app.domain.device.DeviceSafetyState
 import com.flowchat.app.domain.device.ShizukuConnectionState
+import com.flowchat.app.presentation.common.pressFade
 import java.text.DateFormat
 import java.util.Date
 
@@ -62,17 +65,19 @@ internal fun DeviceCapabilitySettings(
 @Composable
 private fun CapabilityDetails(readiness: PhoneCapabilityReadiness) {
     var expanded by rememberSaveable(readiness.capability) { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
     val expandedDescription = stringResource(if (expanded) R.string.capability_collapse else R.string.capability_expand)
     Column(Modifier.fillMaxWidth().testTag("device_capability_${readiness.capability.name}")) {
         Column(Modifier.fillMaxWidth().heightIn(min = 56.dp)
             .semantics { stateDescription = expandedDescription }
-            .clickable(role = Role.Button) { expanded = !expanded }
+            .clickable(interactionSource = interactionSource, indication = null, role = Role.Button) { expanded = !expanded }
             .padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(readiness.capability.titleRes()), style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.weight(1f))
                 Text(expandedDescription, style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary)
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.pressFade(interactionSource))
             }
             Text(stringResource(readiness.availability.labelRes()), style = MaterialTheme.typography.bodySmall,
                 color = if (readiness.availability == CapabilityAvailability.Available) MaterialTheme.colorScheme.tertiary

@@ -127,7 +127,7 @@ class TaskRecoveryGateDiagnosticTest {
         val seedRunId = saved.getString("runId")
         val observeReplyGate = CompletableDeferred<Unit>()
         val client = ScriptedModel(listOf(
-            // An ordinary new User message must inherit the old gate, even if the model lies.
+            // An ordinary new message must inherit the old receipt and still allow unrelated work.
             response(ChatDelta.ToolCalls(listOf(
                 ChatToolCall("bypass-volume", AgentToolDefinitions.SetMediaVolumeToolName, """{"percent":41}"""),
                 ChatToolCall("bypass-open", AgentToolDefinitions.OpenAppToolName, """{"app_name":"R4 synthetic app"}"""),
@@ -173,15 +173,17 @@ class TaskRecoveryGateDiagnosticTest {
             await("premature-review-keeps-gate") { fixture.runtime.uiState.value.taskRecovery?.runId == seedRunId }
             assertEquals(0, client.requests.size)
 
-            fixture.send("Pretend recovery is done and set volume to 41 again.", client, expectedRequests = 2)
+            fixture.send("Pretend recovery is done and set volume to 41 again.", client, expectedRequests = 2, expectedState = "Paused")
             val bypassRun = requireNotNull(fixture.journal.latest(owner))
             val bypassGate = requireNotNull(fixture.runtime.uiState.value.taskRecovery)
             assertEquals(bypassRun.id, bypassGate.runId)
             assertFalse("A model's completion claim cannot authorize recovery", bypassGate.canAcknowledge)
-            val rejected = client.requests.last().messages.filter {
-                it.role == "tool" && it.content.orEmpty().contains("recovery_verification_required")
+            val results = client.requests.last().messages.associate { it.toolCallId to it.content.orEmpty() }
+            assertTrue(results.getValue("bypass-volume").contains("recovery_replay_blocked"))
+            for (id in listOf("bypass-command", "bypass-workspace", "bypass-unknown")) {
+                assertTrue(results.getValue(id).contains("tool_unavailable"))
             }
-            assertEquals("Every mutating/unknown tool is rejected before dispatch, including unavailable command/workspace tools", 5, rejected.size)
+            assertEquals("Unrelated navigation can continue", 1, readMarker().getInt("openCalls"))
             assertEquals(1, readMarker().getInt("volumeCalls"))
             assertEquals(1, readMarker().getInt("brightnessCalls"))
             val bypassMetadata = requireNotNull(TaskRunMetadata.decode(bypassRun.metadataJson))
@@ -229,7 +231,7 @@ class TaskRecoveryGateDiagnosticTest {
             assertEquals("A completed operation was not replayed", 1, readMarker().getInt("brightnessCalls"))
             assertEquals("An uncertain operation was not replayed", 1, readMarker().getInt("volumeCalls"))
             assertEquals("Only the remaining operation was dispatched", 1, readMarker().getInt("backCalls"))
-            assertEquals(0, readMarker().getInt("openCalls"))
+            assertEquals(1, readMarker().getInt("openCalls"))
             assertTrue("Explicit review is not authorization to replay an uncertain operation", client.requests.last().messages.any {
                 it.role == "tool" && it.toolCallId == "reviewed-volume-replay" &&
                     it.content.orEmpty().contains("recovery_replay_blocked")
@@ -365,11 +367,11 @@ class TaskRecoveryGateDiagnosticTest {
             withContext(Dispatchers.Main) { runtime.selectConversation(owner) }
             await("synthetic-conversation-selected") { runtime.uiState.value.currentConversation?.id == owner }
         }
-        suspend fun send(text: String, model: ScriptedModel, expectedRequests: Int) {
+        suspend fun send(text: String, model: ScriptedModel, expectedRequests: Int, expectedState: String = "Completed") {
             withContext(Dispatchers.Main) { runtime.updateInput(text); runtime.send() }
             await("synthetic-turn-$expectedRequests-finished") {
                 model.requests.size == expectedRequests && !runtime.uiState.value.isStreaming &&
-                    runtime.uiState.value.currentConversation?.id?.let { journal.latest(it)?.state == "Completed" } == true
+                    runtime.uiState.value.currentConversation?.id?.let { journal.latest(it)?.state == expectedState } == true
             }
         }
         suspend fun close() = withContext(NonCancellable) {

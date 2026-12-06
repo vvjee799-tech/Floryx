@@ -106,7 +106,7 @@ class UiRefinementDiagnosticTest {
                                         { draft.value = it }, { sends++ }, { stopRequests++ },
                                         { conversation.value = conversation.value.copy(enableThinking = it) },
                                         { conversation.value = conversation.value.copy(thinkingEffort = it) },
-                                        { fileRequests++ }, {}, { _, _ -> }) },
+                                        onPickAttachment = { fileRequests++ }, onClearAttachment = {}, onSelectModel = { _, _ -> }) },
                                     containerColor = MaterialTheme.colorScheme.background
                                 ) { padding ->
                                     Box(Modifier.fillMaxSize().padding(padding).wrapContentWidth().widthIn(max = 720.dp).padding(horizontal = com.flowchat.app.presentation.common.FlowLayout.Gutter)) {

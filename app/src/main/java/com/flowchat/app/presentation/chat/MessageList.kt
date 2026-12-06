@@ -1,7 +1,16 @@
 package com.flowchat.app.presentation.chat
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -13,6 +22,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -30,6 +40,7 @@ import com.flowchat.app.R
 import com.flowchat.app.domain.model.Message
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
+import com.flowchat.app.presentation.common.pressFade
 import kotlinx.coroutines.launch
 
 private const val BottomMessageAnchorKey = "bottom-message-anchor"
@@ -51,6 +62,7 @@ internal fun MessageList(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ConversationMessageList(
     messages: List<Message>, assistantAvatarPath: String?, userAvatarPath: String?, showAvatars: Boolean,
@@ -173,15 +185,26 @@ private fun ConversationMessageList(
             verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 26.dp)
         ) {
             if (hasOlderMessages) item(key = "load-older-messages") {
-                TextButton(onClick = {
-                    followLatest = false
-                    val anchor = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                        displayMessages.any { it.message.id == item.key }
+                val interactionSource = remember { MutableInteractionSource() }
+                CompositionLocalProvider(LocalRippleConfiguration provides null) {
+                    TextButton(
+                        onClick = {
+                            followLatest = false
+                            val anchor = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                displayMessages.any { it.message.id == item.key }
+                            }
+                            loadingAnchor = anchor?.let { it.key.toString() to it.offset }
+                            onLoadOlder()
+                        },
+                        enabled = loadingAnchor == null,
+                        modifier = Modifier.fillMaxWidth().testTag("load-older-messages"),
+                        interactionSource = interactionSource
+                    ) {
+                        Text(
+                            stringResource(R.string.load_older_messages),
+                            modifier = Modifier.pressFade(interactionSource)
+                        )
                     }
-                    loadingAnchor = anchor?.let { it.key.toString() to it.offset }
-                    onLoadOlder()
-                }, enabled = loadingAnchor == null, modifier = Modifier.fillMaxWidth().testTag("load-older-messages")) {
-                    Text(stringResource(R.string.load_older_messages))
                 }
             }
             items(displayMessages, key = { it.message.id }) { entry ->
@@ -225,22 +248,41 @@ private fun ConversationMessageList(
 @Composable
 private fun ReplyActivity(entry: DisplayChatMessage) {
     var expanded by remember(entry.message.id) { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "replyActivityChevron"
+    )
     Column {
         entry.reasoning?.let { ReasoningBubble(it, com.flowchat.app.presentation.common.FlowLayout.ContentWidth -
             com.flowchat.app.presentation.common.FlowLayout.Gutter * 2) }
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded },
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .clickable(interactionSource = interactionSource, indication = null) { expanded = !expanded },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Text(stringResource(R.string.reply_activity), style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Icon(if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+            Icon(Icons.Default.KeyboardArrowDown,
                 stringResource(if (expanded) R.string.thinking_collapse else R.string.thinking_expand),
-                Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Modifier.size(16.dp).pressFade(interactionSource).rotate(chevronRotation),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (expanded) entry.activity.forEach { message ->
-            if (message.role == MessageRole.Tool) ToolCallBubble(message)
-            else if (message.content.isNotBlank()) Text(message.content,
-                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp))
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
+        ) {
+            Column {
+                entry.activity.forEach { message ->
+                    if (message.role == MessageRole.Tool) ToolCallBubble(message)
+                    else if (message.content.isNotBlank()) Text(message.content,
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp))
+                }
+            }
         }
     }
 }

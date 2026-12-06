@@ -681,7 +681,9 @@ final class XiaovAdapter {
                 milestone("task_unavailable event=" + turn.event + " state=" + finalState +
                         " elapsed_ms=" + (SystemClock.elapsedRealtime() - start));
                 try {
-                    presentFailure(turn, UNKNOWN.equals(finalState) ? "Floryx 暂时不可用，请重试。" : "任务未能完成，请重试。");
+                    String detail = result.getString(STATUS_TEXT);
+                    presentFailure(turn, hasText(detail) ? detail :
+                            UNKNOWN.equals(finalState) ? "Floryx 暂时不可用，请重试。" : "任务未能完成，请重试。");
                 } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
                     Log.w(TAG, "native_failure_reply_failed event=" + turn.event, failure);
                 }
@@ -699,7 +701,8 @@ final class XiaovAdapter {
             milestone("task_completed event=" + turn.event + " task=" + task +
                     " elapsed_ms=" + (SystemClock.elapsedRealtime() - start));
             try {
-                present(turn, text, reply, start);
+                String modelName = claimed.getString(MODEL_NAME);
+                present(turn, text, reply, hasText(modelName) ? reply + "\n\n使用模型 · " + modelName : reply, start);
             } catch (ReflectiveOperationException | RuntimeException | LinkageError failure) {
                 Log.w(TAG, "native_reply_failed event=" + turn.event, failure);
             }
@@ -804,12 +807,16 @@ final class XiaovAdapter {
     }
 
     private void present(Turn turn, String question, String reply, long start) throws ReflectiveOperationException {
+        present(turn, question, reply, reply, start);
+    }
+
+    private void present(Turn turn, String question, String reply, String cardReply, long start) throws ReflectiveOperationException {
         if (turn.stopped || !current(turn)) return;
         ensureDialogStarted(turn, question);
         String dialog = turn.dialog;
         Object nativeEmitter = emitter.get(offlineHandler.get(queryInterceptor.get(null)));
         String block = turn.event.toString();
-        Object card = textAnswer.invoke(null, dialog, block, reply, "", "", false, false, 8);
+        Object card = textAnswer.invoke(null, dialog, block, cardReply, "", "", false, false, 8);
         emitCard.invoke(nativeEmitter, turn.link, card);
         emitSignal.invoke(nativeEmitter, turn.link, endDialog.invoke(null, dialog, null, null, 14));
         milestone("native_card_enqueued event=" + turn.event + " chars=" + reply.length() +

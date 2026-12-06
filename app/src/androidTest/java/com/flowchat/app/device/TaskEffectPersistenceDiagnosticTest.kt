@@ -221,7 +221,22 @@ class TaskEffectPersistenceDiagnosticTest {
                     assertEquals(TaskEffectResolution.Applied, records.single { it.effectId != record.effectId }.proof?.resolution)
                     challengeReplay(fixture, owner)
                 }
-                TaskPersistenceBoundary.ActionReturned, TaskPersistenceBoundary.ResultStepSaved, TaskPersistenceBoundary.ResultMetadataSaved -> {
+                TaskPersistenceBoundary.ActionReturned -> {
+                    val retry = effectCall(scenario, "cold-replay-after-automatic-check")
+                    val read = ChatToolCall("cold-independent-read", AgentToolDefinitions.DeviceTimeToolName, "{}")
+                    fixture.client.enqueueTurn(retry, read)
+                    withContext(Dispatchers.Main) { fixture.runtime.resumeInterruptedTask() }
+                    fixture.awaitIdle(owner, 2)
+                    val firstRequest = fixture.client.requests.first().messages
+                    assertTrue(firstRequest.any { it.content.orEmpty().contains("effect_resolution=Applied") })
+                    val results = fixture.client.requests.last().messages.associate { it.toolCallId to it.content.orEmpty() }
+                    assertTrue(results.getValue(retry.id).contains("recovery_replay_blocked"))
+                    assertTrue(results.getValue(read.id).contains("read_only_device_clock"))
+                    assertEquals(1, fixture.source.dispatchCount())
+                    assertEquals(1, fixture.source.rows().size)
+                    assertTrue(fixture.metadata(owner).pendingEffects.isEmpty())
+                }
+                TaskPersistenceBoundary.ResultStepSaved, TaskPersistenceBoundary.ResultMetadataSaved -> {
                     verifyAndChallengeApplied(fixture, owner)
                 }
                 TaskPersistenceBoundary.BeforeCheckpointCommit, TaskPersistenceBoundary.CheckpointCommitted -> {

@@ -1,12 +1,27 @@
 package com.flowchat.app.presentation.chat
 
+import com.flowchat.app.data.db.TaskRunDao
+import com.flowchat.app.data.db.TaskRunEntity
 import com.flowchat.app.data.network.ChatCompletionClient
 import com.flowchat.app.data.preferences.AppSettings
 import com.flowchat.app.data.preferences.AppSettingsStore
+import com.flowchat.app.data.task.TaskRunJournal
+import com.flowchat.app.domain.assistant.AssistantModelSelection
+import com.flowchat.app.domain.chat.TaskEffectAdapter
+import com.flowchat.app.domain.chat.TaskEffectDispatchState
+import com.flowchat.app.domain.chat.TaskEffectIntent
+import com.flowchat.app.domain.chat.TaskEffectProof
+import com.flowchat.app.domain.chat.TaskEffectRecord
+import com.flowchat.app.domain.chat.TaskEffectRegistry
+import com.flowchat.app.domain.chat.TaskEffectResolution
+import com.flowchat.app.domain.chat.TaskExecutionHistory
+import com.flowchat.app.domain.chat.TaskRecoveryGate
+import com.flowchat.app.domain.chat.TaskRunMetadata
 import com.flowchat.app.domain.model.AppUsageSummary
 import com.flowchat.app.domain.model.ChatDelta
 import com.flowchat.app.domain.model.ChatRequest
 import com.flowchat.app.domain.model.ChatToolCall
+import com.flowchat.app.domain.model.ChatToolDefinition
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.MemoryRecord
 import com.flowchat.app.domain.model.Message
@@ -44,6 +59,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -55,6 +71,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -116,6 +133,31 @@ class ChatTaskRuntimeTest {
         assertEquals("explicit-model", created.modelName)
         assertFalse(created.enableThinking)
         assertEquals(com.flowchat.app.domain.model.ThinkingEffort.Max, created.thinkingEffort)
+    }
+
+    @Test fun newChatAndVoiceAgreeOnDeletedDisabledAndMissingProviderSelections() = runTest(dispatcher) {
+        val primary = ProviderConfig(id = "primary", displayName = "Primary", baseUrl = "https://primary.test", defaultModel = "primary-model")
+        val secondary = ProviderConfig(id = "secondary", displayName = "Secondary", baseUrl = "https://secondary.test", defaultModel = "secondary-model")
+        val selected = AssistantModelSelection(primary.id, "chosen-model")
+        val recent = Conversation(id = "recent", providerId = secondary.id, modelName = "recent-model", enableThinking = false)
+        for ((label, providers, expected) in listOf(
+            Triple("deleted", listOf(secondary), recent.modelName),
+            Triple("disabled", listOf(primary.copy(isEnabled = false), secondary), null),
+            Triple("unavailable", emptyList(), null)
+        )) {
+            val chats = FakeChatRepository(listOf(recent), recent.copy(id = "new-$label"))
+            val settings = AppSettingsStore(AppSettings()).apply { setAssistantModelSelection(selected) }
+            val runtime = ChatTaskRuntime(chats, FakeProviderRepository(providers), FakeChatCompletionClient(),
+                FakeAppUsageReader(), FakeAppLauncher(), FakeDeviceAssistantGateway(), FakePromptProfileRepository(),
+                FakeMemoryRepository(), settings, contextDispatcher = dispatcher).also { testModels += it }
+            runtime.newConversation()
+            advanceUntilIdle()
+            val voice = com.flowchat.app.diagnostics.nativevoice.resolveVoiceTaskTarget(selected, providers, listOf(recent)) { true }
+            assertEquals(label, expected, chats.lastCreateModelName)
+            assertEquals(label, expected, voice?.first?.modelName)
+            assertEquals(label, expected == null, runtime.newChatNeedsModel.value)
+            if (expected != null) assertFalse(requireNotNull(chats.getConversation("new-$label")).enableThinking)
+        }
     }
 
     @Test fun assistantConfigurationChangeDuringPreparationDoesNotDispatchARequest() = runTest(dispatcher) {
@@ -373,13 +415,13 @@ class ChatTaskRuntimeTest {
         advanceUntilIdle()
         assertEquals(1, client.requests.size)
         assertTrue(fixture.repository.getMessages(fixture.a.id).last().content.contains("尚未核实"))
-        assertNull(fixture.runtime.uiState.value.taskRecovery)
+        assertEquals(1, fixture.runtime.uiState.value.taskRecovery?.pendingCount)
 
         fixture.runtime.updateInput("再帮我打开一次")
         fixture.runtime.send()
         advanceUntilIdle()
         assertEquals(2, fixture.gateway.publicAppCalls)
-        assertNull(fixture.runtime.uiState.value.taskRecovery)
+        assertEquals(1, fixture.runtime.uiState.value.taskRecovery?.pendingCount)
         assertTrue(fixture.repository.getMessages(fixture.a.id).none { it.executionContext.orEmpty().contains("recovery_verification_required") })
     }
 
@@ -407,9 +449,86 @@ class ChatTaskRuntimeTest {
 
         assertEquals(listOf(2), fixture.gateway.tappedIndexes)
         assertEquals(listOf(75), fixture.gateway.brightnessValues)
-        assertNull(fixture.runtime.uiState.value.taskRecovery)
+        assertEquals(1, fixture.runtime.uiState.value.taskRecovery?.pendingCount)
         assertEquals("已继续调整亮度为 75%。", fixture.repository.getMessages(fixture.a.id).last().content)
         assertTrue(fixture.repository.getMessages(fixture.a.id).none { it.executionContext.orEmpty().contains("recovery_verification_required") })
+    }
+
+    @Test fun resumeAfterInterruptedSubmitRejectsRefreshedTapAndStillRunsIndependentTools() = runTest(dispatcher) {
+        val submit = ChatToolCall("new-submit", AgentToolDefinitions.TapUiElementToolName, """{"index":9,"screen_id":"refreshed"}""")
+        val brightness = ChatToolCall("remaining", AgentToolDefinitions.SetBrightnessToolName, """{"percent":75}""")
+        val read = ChatToolCall("read", AgentToolDefinitions.DeviceStatusToolName, "{}")
+        val client = FakeChatCompletionClient(listOf(listOf(ChatDelta.ToolCalls(listOf(submit, read, brightness))),
+            listOf(ChatDelta.Content("Brightness adjusted. Submission remains uncertain."), ChatDelta.Done)))
+        val fixture = deviceQueueFixture(client)
+        val owner = fixture.a.id
+        fixture.repository.appendMessage(owner, MessageRole.User, "Submit the test form and set brightness", MessageStatus.Sent, "test")
+        val unfinished = fixture.repository.appendMessage(owner, MessageRole.Assistant, "Interrupted", MessageStatus.Stopped, "test")
+        val original = submit.copy(id = "old-submit", arguments = """{"index":2,"screen_id":"old"}""")
+        val step = TaskExecutionHistory.interrupted(TaskExecutionHistory.pending(original)).copy(stepId = "old-submit")
+        fixture.repository.updateExecutionContext(unfinished.id, TaskExecutionHistory.encode(listOf(step)))
+        backgroundScope.launch { fixture.runtime.uiState.collect {} }
+        advanceUntilIdle()
+
+        fixture.runtime.selectConversation(owner)
+        fixture.runtime.resumeInterruptedTask()
+        advanceUntilIdle()
+
+        assertEquals(1, fixture.gateway.observeCount)
+        assertTrue(client.requests.first().messages.any { it.content.orEmpty().contains("Read-only recovery evidence") })
+        assertTrue(fixture.gateway.tappedIndexes.isEmpty())
+        assertEquals(listOf(75), fixture.gateway.brightnessValues)
+        assertEquals(1, fixture.runtime.uiState.value.taskRecovery?.pendingCount)
+        val results = client.requests.last().messages.associate { it.toolCallId to it.content.orEmpty() }
+        assertTrue(results.getValue(submit.id).contains("recovery_replay_blocked"))
+        assertTrue(results.getValue(read.id).contains("device ok"))
+    }
+
+    @Test fun resumeQueriesSavedReceiptBeforeModelAndRetriesOnlyAuthoritativeAbsence() = runTest(dispatcher) {
+        for (resolution in TaskEffectResolution.entries) {
+            val adapter = RecoveryEffectAdapter(resolution)
+            val dao = RecoveryTaskRunDao()
+            val journal = TaskRunJournal(dao)
+            val submit = ChatToolCall("model-resubmit", adapter.tool.name, "{}")
+            val read = ChatToolCall("read", AgentToolDefinitions.DeviceStatusToolName, "{}")
+            val brightness = ChatToolCall("remaining", AgentToolDefinitions.SetBrightnessToolName, """{"percent":42}""")
+            val client = FakeChatCompletionClient(listOf(listOf(ChatDelta.ToolCalls(listOf(submit, read, brightness))),
+                listOf(ChatDelta.Content("Independent work complete"), ChatDelta.Done),
+                listOf(ChatDelta.ToolCalls(listOf(submit.copy(id = "explicit-repeat")))),
+                listOf(ChatDelta.Content("Requested new submission complete"), ChatDelta.Done)))
+            val fixture = deviceQueueFixture(client, journal = journal, effects = TaskEffectRegistry(listOf(adapter)))
+            val owner = fixture.a.id
+            fixture.repository.appendMessage(owner, MessageRole.User, "Submit the synthetic record", MessageStatus.Sent, "test")
+            val assistant = fixture.repository.appendMessage(owner, MessageRole.Assistant, "Interrupted", MessageStatus.Stopped, "test")
+            val concern = TaskRecoveryGate.concern("original", assistant.id, submit)
+            val record = TaskEffectRecord("original", "task-before-restart", "old-run", concern.stepId, assistant.id,
+                submit.name, concern.argumentsSha256, adapter.describe(submit.arguments), TaskEffectDispatchState.DispatchStarted)
+            journal.begin(record.runId, owner, "Submit the synthetic record", "test", TaskRunMetadata(logicalTaskId = record.logicalTaskId,
+                pendingEffects = listOf(concern), effects = listOf(record)).encode())
+            backgroundScope.launch { fixture.runtime.uiState.collect {} }
+            advanceUntilIdle()
+            assertEquals("Interrupted", journal.get(record.runId)?.state)
+
+            fixture.runtime.selectConversation(owner)
+            fixture.runtime.resumeInterruptedTask()
+            advanceUntilIdle()
+
+            assertEquals("original", adapter.inspections.first())
+            assertTrue(client.requests.first().messages.any { it.content.orEmpty().contains("effect_resolution=${resolution.name}") })
+            val metadata = requireNotNull(TaskRunMetadata.decode(journal.latest(owner)?.metadataJson))
+            assertEquals(record.logicalTaskId, metadata.logicalTaskId)
+            assertEquals(listOf(42), fixture.gateway.brightnessValues)
+            assertTrue(client.requests.last().messages.any { it.toolCallId == read.id && it.content.orEmpty().contains("device ok") })
+            assertEquals(if (resolution == TaskEffectResolution.NotApplied) 1 else 0, adapter.dispatches.size)
+            assertEquals(if (resolution == TaskEffectResolution.Unverified) 1 else 0, metadata.pendingEffects.size)
+            assertEquals(if (resolution == TaskEffectResolution.Unverified) null else resolution, metadata.effects.first().proof?.resolution)
+
+            fixture.runtime.updateInput("再做一次")
+            fixture.runtime.send()
+            advanceUntilIdle()
+            assertEquals(if (resolution == TaskEffectResolution.NotApplied) 2 else 1, adapter.dispatches.size)
+            assertTrue(requireNotNull(TaskRunMetadata.decode(journal.latest(owner)?.metadataJson)).logicalTaskId != record.logicalTaskId)
+        }
     }
 
     @Test fun screenQuestionRejectsKnownTextOnlyModelWithoutSendingOrConsumingTheDraft() = runTest(dispatcher) {
@@ -2214,8 +2333,7 @@ class ChatTaskRuntimeTest {
         viewModel.send()
         advanceUntilIdle()
 
-        assertEquals(listOf(com.flowchat.app.domain.chat.TaskContextTools.Read,
-            com.flowchat.app.domain.chat.AttachmentTools.Read), chatClient.requests.single().tools.map { it.name })
+        assertTrue(chatClient.requests.single().tools.isEmpty())
         collection.cancel()
     }
 
@@ -2981,7 +3099,9 @@ class ChatTaskRuntimeTest {
         background: Boolean = false,
         preparationGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null,
         connection: PowerConnectionMode = PowerConnectionMode.Root,
-        launcher: FakeAppLauncher = FakeAppLauncher()
+        launcher: FakeAppLauncher = FakeAppLauncher(),
+        journal: TaskRunJournal? = null,
+        effects: TaskEffectRegistry = TaskEffectRegistry()
     ): DeviceQueueFixture {
         val (a, b) = twoConversations()
         val repository = FakeChatRepository(listOf(a, b), a).apply { recoveryGate = preparationGate }
@@ -2992,7 +3112,7 @@ class ChatTaskRuntimeTest {
             baseUrl = "https://example.test", defaultModel = "test")
         val runtime = ChatTaskRuntime(repository, FakeProviderRepository(provider), client, FakeAppUsageReader(),
             launcher, gateway, FakePromptProfileRepository(), FakeMemoryRepository(), settings,
-            contextDispatcher = dispatcher).also { testModels += it }
+            contextDispatcher = dispatcher, taskJournal = journal, effectRegistry = effects).also { testModels += it }
         return DeviceQueueFixture(runtime, repository, gateway, settings, a, b)
     }
 
@@ -3011,6 +3131,63 @@ class ChatTaskRuntimeTest {
             floatingAssistantBridge = FloatingAssistantBridge(),
             contextDispatcher = dispatcher
         ).also { testModels += it }
+    }
+
+    @Test fun emptySessionOmitsUnusedToolsAndGatesBehaviorPolicyOnSetting() = runTest(dispatcher) {
+        val (a, _) = twoConversations()
+        val repository = FakeChatRepository(listOf(a), a)
+        val settings = AppSettingsStore(AppSettings(powerModeEnabled = true, memoryEnabled = false, installId = "test-opt-in"))
+        val gateway = FakeDeviceAssistantGateway(settings)
+        val provider = ProviderConfig(id = "provider-1", displayName = "Test", baseUrl = "https://example.test", defaultModel = "test")
+        val requests = mutableListOf<ChatRequest>()
+        val client = object : ChatCompletionClient {
+            override fun streamChat(request: ChatRequest, provider: ProviderConfig, apiKey: String?) = kotlinx.coroutines.flow.flow {
+                requests += request
+                emit(ChatDelta.Content("ok"))
+                emit(ChatDelta.Done)
+            }
+        }
+        val runtime = ChatTaskRuntime(
+            chatRepository = repository,
+            providerRepository = FakeProviderRepository(provider),
+            chatClient = client,
+            appUsageReader = FakeAppUsageReader(),
+            appLauncher = FakeAppLauncher(),
+            deviceAssistantGateway = gateway,
+            promptProfileRepository = FakePromptProfileRepository(),
+            memoryRepository = FakeMemoryRepository(),
+            appSettingsStore = settings,
+            contextDispatcher = dispatcher
+        ).also { testModels += it }
+        val collection = backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.selectConversation(a.id)
+        advanceUntilIdle()
+        val offTokens = runtime.uiState.value.contextWindow!!.usedTokens
+
+        runtime.updateInput("你好")
+        runtime.send()
+        advanceUntilIdle()
+        val first = requests.last()
+        assertTrue(first.messages.none { it.content.orEmpty().contains("# Floryx response behavior") })
+        assertTrue(first.tools.none { it.name in setOf("read_attachment", "read_task_history", "verify_task_effect") })
+
+        runtime.attachTextFile("note.txt", "hello")
+        runtime.updateInput("看下附件")
+        runtime.send()
+        advanceUntilIdle()
+        assertTrue(requests.last().tools.any { it.name == "read_attachment" })
+
+        runtime.setBehaviorPolicyEnabled(true)
+        advanceUntilIdle()
+        val onTokens = runtime.uiState.value.contextWindow!!.usedTokens
+        assertTrue(onTokens > offTokens)
+
+        runtime.updateInput("再来一句")
+        runtime.send()
+        advanceUntilIdle()
+        assertTrue(requests.last().messages.any { it.content.orEmpty().contains("# Floryx response behavior") })
+        collection.cancel()
     }
 
     private fun twoConversations(): Pair<Conversation, Conversation> =
@@ -3085,7 +3262,7 @@ class ChatTaskRuntimeTest {
         advanceTimeBy(200)
         runCurrent()
         assertEquals(expected, vm.uiState.value.contextWindow!!.usedTokens)
-        assertEquals(32_000, vm.uiState.value.contextWindow!!.totalTokens)
+        assertEquals(64_000, vm.uiState.value.contextWindow!!.totalTokens)
         finish.complete(Unit)
         advanceUntilIdle()
         assertEquals(3, requests.size)
@@ -3121,7 +3298,7 @@ class ChatTaskRuntimeTest {
         assertEquals(256, vm.uiState.value.contextWindow!!.outputReserveTokens)
         vm.updateConversationModel(provider, "deepseek-chat")
         advanceUntilIdle()
-        assertEquals(32_000, vm.uiState.value.contextWindow!!.totalTokens)
+        assertEquals(64_000, vm.uiState.value.contextWindow!!.totalTokens)
         assertEquals(null, vm.uiState.value.contextWindow!!.modelWindowTokens)
         assertTrue(client.requests.isEmpty())
         collection.cancel()
@@ -3934,6 +4111,77 @@ class ChatTaskRuntimeTest {
         assertTrue(client.requests[1].messages.any { it.role == "system" && it.content.orEmpty().contains("Summarize the attached current page") })
     }
 
+    @Test fun fullAccessModeBypassesRuntimeFailureAndWaitBudgetLimitsWhileRequestReviewEnforcesThem() = runTest(dispatcher) {
+        data class ScenarioResult(
+            val waitCount: Int,
+            val requestCount: Int,
+            val lastRequestHadTools: Boolean,
+            val lastAssistantContent: String?,
+            val lastAssistantStatus: MessageStatus?
+        )
+
+        suspend fun runScenario(mode: com.flowchat.app.domain.device.ExecutionPermissionMode): ScenarioResult {
+            val (a, _) = twoConversations()
+            val repository = FakeChatRepository(listOf(a), a)
+            val provider = ProviderConfig(id = "provider-1", displayName = "Test", baseUrl = "https://example.test", defaultModel = "test")
+            val responses = buildList {
+                repeat(5) { idx ->
+                    add(listOf(ChatDelta.ToolCalls(listOf(
+                        ChatToolCall("w-$idx", AgentToolDefinitions.WaitForScreenToolName, """{"timeout_ms":10000,"include_image":false}""")
+                    ))))
+                }
+                add(listOf(ChatDelta.Content("已完成自由发挥任务"), ChatDelta.Done))
+            }
+            val client = FakeChatCompletionClient(responses)
+            val gateway = FakeDeviceAssistantGateway()
+            val runtime = ChatTaskRuntime(
+                chatRepository = repository,
+                providerRepository = FakeProviderRepository(provider),
+                chatClient = client,
+                appUsageReader = FakeAppUsageReader(),
+                appLauncher = FakeAppLauncher(),
+                deviceAssistantGateway = gateway,
+                promptProfileRepository = FakePromptProfileRepository(),
+                memoryRepository = FakeMemoryRepository(),
+                appSettingsStore = AppSettingsStore(AppSettings(
+                    powerModeEnabled = true,
+                    memoryEnabled = false,
+                    installId = "mode-${mode.name}",
+                    executionPermissionMode = mode
+                )),
+                floatingAssistantBridge = FloatingAssistantBridge(),
+                contextDispatcher = dispatcher
+            ).also { testModels += it }
+            val collection = backgroundScope.launch { runtime.uiState.collect {} }
+            advanceUntilIdle()
+
+            runtime.updateInput("连续等待并完成")
+            runtime.send()
+            advanceUntilIdle()
+            val lastAssistant = repository.messagesFor(a.id).lastOrNull { it.role == MessageRole.Assistant }
+            collection.cancel()
+            return ScenarioResult(
+                waitCount = gateway.conditionalWaitRequests.size,
+                requestCount = client.requests.size,
+                lastRequestHadTools = client.requests.last().tools.isNotEmpty(),
+                lastAssistantContent = lastAssistant?.content,
+                lastAssistantStatus = lastAssistant?.status
+            )
+        }
+
+        // 5 identical wait_for_screen calls (50s > 30s screenWaitBudgetMillis, 5 > 4 MaxConsecutiveIdenticalToolCalls)
+        val fullAccess = runScenario(com.flowchat.app.domain.device.ExecutionPermissionMode.FullAccess)
+        assertEquals(5, fullAccess.waitCount)
+        assertEquals(6, fullAccess.requestCount)
+        assertTrue(fullAccess.lastRequestHadTools)
+        assertEquals("已完成自由发挥任务", fullAccess.lastAssistantContent)
+        assertEquals(MessageStatus.Complete, fullAccess.lastAssistantStatus)
+
+        val review = runScenario(com.flowchat.app.domain.device.ExecutionPermissionMode.RequestReview)
+        assertEquals(3, review.waitCount)
+        assertFalse(review.lastRequestHadTools)
+    }
+
     @Test fun endingAnInterruptedTurnExcludesAnImmediateSend() = runTest(dispatcher) {
         val (a, _) = twoConversations()
         val repository = FakeChatRepository(listOf(a), a)
@@ -4000,6 +4248,49 @@ class ChatTaskRuntimeTest {
         assertEquals(80, vm.uiState.value.messages.size)
         assertTrue(vm.uiState.value.interruptedTask)
         collection.cancel()
+    }
+
+    private class RecoveryEffectAdapter(private val originalResolution: TaskEffectResolution) : TaskEffectAdapter {
+        override val id = "test-submission"
+        override val version = 1
+        override val tool = ChatToolDefinition("task_effect_test_submission", "Submit test record", buildJsonObject { })
+        override val supportsAuthoritativeAbsence = true
+        val inspections = mutableListOf<String>()
+        val dispatches = mutableListOf<String>()
+
+        override fun describe(arguments: String) = TaskEffectIntent(id, version, "submit", "test-source", "test-record",
+            TaskRecoveryGate.fingerprint(arguments))
+
+        override suspend fun dispatch(effectId: String, arguments: String) { dispatches += effectId }
+
+        override suspend fun inspect(record: TaskEffectRecord): TaskEffectProof? {
+            inspections += record.effectId
+            val resolution = if (record.effectId == "original") originalResolution else TaskEffectResolution.Applied
+            return if (resolution == TaskEffectResolution.Unverified) null else TaskEffectProof(record.effectId, record.intent,
+                resolution, "receipt-${record.effectId}", "v1", 1L)
+        }
+    }
+
+    private class RecoveryTaskRunDao : TaskRunDao {
+        private val rows = MutableStateFlow<List<TaskRunEntity>>(emptyList())
+        override suspend fun insert(run: TaskRunEntity) { rows.value += run }
+        override suspend fun get(id: String) = rows.value.singleOrNull { it.id == id }
+        override suspend fun latest(conversationId: String) = rows.value.lastOrNull { it.conversationId == conversationId }
+        override fun observeLatest(conversationId: String) = rows.map { items -> items.lastOrNull { it.conversationId == conversationId } }
+        override suspend fun firstAfter(conversationId: String, previousId: String?) = rows.value
+            .drop(rows.value.indexOfFirst { it.id == previousId } + 1).firstOrNull { it.conversationId == conversationId }
+        override suspend fun updateState(id: String, state: String, now: Long) {
+            rows.value = rows.value.map { if (it.id == id) it.copy(state = state, updatedAt = now) else it }
+        }
+        override suspend fun attachMessage(id: String, messageId: String, now: Long) {
+            rows.value = rows.value.map { if (it.id == id) it.copy(assistantMessageId = messageId, updatedAt = now) else it }
+        }
+        override suspend fun updateMetadata(id: String, metadataJson: String?, now: Long) {
+            rows.value = rows.value.map { if (it.id == id) it.copy(metadataJson = metadataJson, updatedAt = now) else it }
+        }
+        override suspend fun recoverInterrupted(now: Long) {
+            rows.value = rows.value.map { if (it.state == "Running") it.copy(state = "Interrupted", updatedAt = now) else it }
+        }
     }
 
     private class FakeChatRepository(

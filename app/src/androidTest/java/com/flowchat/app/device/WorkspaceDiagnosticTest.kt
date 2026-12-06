@@ -50,6 +50,8 @@ class WorkspaceDiagnosticTest {
         val terminal = EntryPointAccessors.fromApplication(context, TerminalDiagnosticsEntryPoint::class.java)
         val settings = terminal.settings()
         val original = settings.state.value
+        val fixtureRoot = InstrumentationRegistry.getArguments().getString("workspaceFixtureRoot") ?: "FloryxWorkspaceQA"
+        val transfersOnly = InstrumentationRegistry.getArguments().getString("workspaceTransfersOnly") == "true"
         val automation = instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
         val documentAccess = AndroidWorkspaceFileAccess(context)
         fun readPhone(location: WorkspaceLocation, path: String) = documentAccess.read(location, path, 1024 * 1024).toString(Charsets.UTF_8)
@@ -91,7 +93,7 @@ class WorkspaceDiagnosticTest {
                 assertTrue("Find local phone storage: ${nodes(automation.rootInActiveWindow).mapNotNull { it.text }}", clickNative(storageTitle))
             }
             assertTrue("Open Documents", clickNative("Documents"))
-            assertTrue("Open dedicated workspace fixture directory", clickNative("FloryxWorkspaceQA"))
+            assertTrue("Open dedicated workspace fixture directory", clickNative(fixtureRoot))
             assertTrue("Choose test folder $name", clickNative(name))
             Thread.sleep(600)
             assertTrue("Confirm selected folder", clickNative("使用此文件夹", 1500) || clickNative("USE THIS FOLDER", 1500))
@@ -121,6 +123,26 @@ class WorkspaceDiagnosticTest {
             }) { server.failure?.let { error(it) }; delay(100) } }
             compose.waitForIdle()
         }
+        suspend fun verifyDeletion(deletingId: String, otherId: String, location: WorkspaceLocation,
+            otherLocation: WorkspaceLocation, copyPath: String, originalText: String) {
+            val internalRoot = File(context.filesDir, "terminal/workspaces")
+            data.workspaces().prepareCommand(deletingId, location, emptyList(), listOf("仅本地.txt"))
+            File(internalRoot, "$deletingId/phone/${location.key}/仅本地.txt").writeText("discarded local result")
+            data.workspaces().executionDirectory(otherId, otherLocation)
+            val otherResult = File(internalRoot, "$otherId/phone/${otherLocation.key}/另一个会话.txt")
+            otherResult.writeText("other conversation result")
+            val unreviewed = runCatching { data.chats().deleteConversation(deletingId, emptySet()) }.exceptionOrNull()
+            assertTrue(unreviewed is com.flowchat.app.domain.repository.WorkspaceOutputsChanged)
+            val reviewed = data.workspaces().unsavedOutputs(deletingId, location).map { it.localPath }.toSet()
+            assertTrue(reviewed.any { it.endsWith("/仅本地.txt") })
+            data.chats().deleteConversation(deletingId, reviewed)
+            assertNull(data.chats().getConversation(deletingId))
+            assertFalse(File(internalRoot, deletingId).exists())
+            assertFalse(File(context.filesDir, "workspace-transfers/$deletingId.json").exists())
+            assertEquals(originalText, readPhone(location, "输入 空格.txt"))
+            assertEquals("资料已修改", readPhone(location, copyPath))
+            assertEquals("other conversation result", otherResult.readText())
+        }
 
         try {
             settings.setDefaultWorkspace(null)
@@ -138,7 +160,7 @@ class WorkspaceDiagnosticTest {
                 data.chats().getConversation(owner!!)!!.workspace?.let { return@withTimeout it }; delay(50)
             }; error("unreachable") }
             selectedUris += Uri.parse(location.treeUri)
-            assertTrue(location.displayPath.contains("FloryxWorkspaceQA"))
+            assertTrue(location.displayPath.contains(fixtureRoot))
             for (name in listOf("结果.txt", "继续.txt", "待保存.txt")) if (documentAccess.exists(location, name)) {
                 val tree = Uri.parse(location.treeUri)
                 val uri = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
@@ -149,11 +171,57 @@ class WorkspaceDiagnosticTest {
             compose.onNodeWithTag("workspace_access").assertTextEquals(context.getString(R.string.workspace_status_ready))
             compose.onNodeWithTag("workspace_default").performScrollTo().performClick()
             assertEquals(location, settings.state.value.defaultWorkspace)
+            if (transfersOnly) {
+                val deletingId = requireNotNull(owner)
+                val tree = Uri.parse(location.treeUri)
+                val originalUri = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree,
+                    android.provider.DocumentsContract.getTreeDocumentId(tree) + "/输入 空格.txt")
+                val revision = WorkspacePaths.digest("原始资料".toByteArray())
+                requireNotNull(context.contentResolver.openOutputStream(originalUri, "wt")).use {
+                    it.write("外部应用的改动".toByteArray())
+                }
+                val write = ChatToolCall("safe-write", WorkspaceToolDefinitions.Write, buildJsonObject {
+                    put("path", "输入 空格.txt")
+                    put("text", "资料已修改")
+                    put("expected_revision", revision)
+                }.toString())
+                val result = Json.parseToJsonElement(data.workspaces().execute(write, deletingId, location)).jsonObject
+                assertTrue(result.getValue("conflict_copy").jsonPrimitive.boolean)
+                val copyPath = result.getValue("path").jsonPrimitive.content
+                assertEquals("外部应用的改动", readPhone(location, "输入 空格.txt"))
+                assertEquals("资料已修改", readPhone(location, copyPath))
+
+                data.workspaces().prepareCommand(deletingId, location, emptyList(), listOf("待保存.txt"))
+                val staged = File(context.filesDir, "terminal/workspaces/$deletingId/phone/${location.key}/待保存.txt")
+                staged.writeText("retained on failure")
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                context.contentResolver.releasePersistableUriPermission(tree, flags)
+                val failed = data.workspaces().publish(deletingId, location, listOf("待保存.txt"))
+                assertTrue(failed.saved.isEmpty() && failed.errors.isNotEmpty())
+                assertEquals("retained on failure", staged.readText())
+                pickFolder("工作区 A")
+                withTimeout(5000) {
+                    while (documentAccess.status(location).access != WorkspaceAccess.ReadWrite) delay(100)
+                }
+                val reopened = com.flowchat.app.data.workspace.WorkspaceManager(context)
+                val pending = reopened.unsavedOutputs(deletingId, location).single { it.path == "待保存.txt" }
+                val saved = reopened.retry(deletingId, pending.localPath)
+                assertEquals(saved, reopened.retry(deletingId, pending.localPath))
+                assertEquals("retained on failure", readPhone(location, saved.path))
+                other = data.chats().createConversation(provider.id, provider.defaultModel).id
+                verifyDeletion(deletingId, requireNotNull(other), location, location, copyPath, "外部应用的改动")
+                instrumentation.sendStatus(0, android.os.Bundle().apply {
+                    putString("stream", "\nWORKSPACE_TRANSFER_SAFETY originals-conflict-retry-deletion verified\n")
+                })
+                return@runBlocking
+            }
             closeWorkspace()
 
             send("WORKSPACE_AGENT_QA 处理所选文件夹中的测试资料")
             answer("WORKSPACE_AGENT_OK")
-            assertEquals("资料已修改", readPhone(location, "输入 空格.txt"))
+            assertEquals("原始资料", readPhone(location, "输入 空格.txt"))
+            val safeCopy = documentAccess.list(location, "", 0, 100).files.single { it.name.startsWith("输入 空格 (Floryx ") }
+            assertEquals("资料已修改", readPhone(location, safeCopy.path))
             assertEquals("资料已修改", readPhone(location, "结果.txt"))
             assertEquals(5, server.agentRequests)
             assertTrue(server.sawWorkspaceTools)
@@ -238,6 +306,8 @@ class WorkspaceDiagnosticTest {
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
                 }; bitmap.recycle() }
             }
+
+            verifyDeletion(requireNotNull(owner), requireNotNull(other), location, bindingB, safeCopy.path, "原始资料")
         } catch (error: Throwable) {
             println("WORKSPACE_QA_BINDING=" + owner?.let { data.chats().getConversation(it)?.workspace })
             println("WORKSPACE_QA_ORIGINAL_ERROR=$error")
@@ -251,8 +321,11 @@ class WorkspaceDiagnosticTest {
             terminal.terminal().cancelAll()
             selectedUris.distinct().filter { it.toString() != original.defaultWorkspace?.treeUri }.forEach { uri -> runCatching { context.contentResolver.releasePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION) } }
-            owner?.let { data.chats().deleteConversation(it) }
-            other?.let { data.chats().deleteConversation(it) }
+            for (id in listOfNotNull(owner, other)) {
+                val binding = data.chats().getConversation(id)?.workspace
+                val outputs = data.workspaces().unsavedOutputs(id, binding).map { it.localPath }.toSet()
+                data.chats().deleteConversation(id, outputs)
+            }
             data.providers().deleteProvider(provider.id)
             settings.setDefaultWorkspace(original.defaultWorkspace)
             settings.setCommandExecutionEnabled(original.commandExecutionEnabled)
@@ -297,7 +370,16 @@ class WorkspaceDiagnosticTest {
                                     0 -> call("workspace_list", "{}")
                                     1 -> { check(result!!["files"]!!.jsonArray.isNotEmpty()); call("workspace_read", """{"path":"输入 空格.txt"}""") }
                                     2 -> call("workspace_write", buildJsonObject { put("path", "输入 空格.txt"); put("text", "资料已修改"); put("expected_revision", result!!["revision"]!!.jsonPrimitive.content) }.toString())
-                                    3 -> { check(result!!["saved"]!!.jsonPrimitive.boolean); call("run_command", """{"environment":"linux","command":"cat '输入 空格.txt' > '结果.txt'; printf WORKSPACE_COMMAND_OK","workspace_inputs":["输入 空格.txt"],"workspace_outputs":["结果.txt"]}""") }
+                                    3 -> {
+                                        check(result!!["saved"]!!.jsonPrimitive.boolean && result["conflict_copy"]!!.jsonPrimitive.boolean)
+                                        val savedPath = result.getValue("path").jsonPrimitive.content
+                                        call("run_command", buildJsonObject {
+                                            put("environment", "linux")
+                                            put("command", "cat '$savedPath' > '结果.txt'; printf WORKSPACE_COMMAND_OK")
+                                            putJsonArray("workspace_inputs") { add(JsonPrimitive(savedPath)) }
+                                            putJsonArray("workspace_outputs") { add(JsonPrimitive("结果.txt")) }
+                                        }.toString())
+                                    }
                                     else -> { check(result!!["exit_code"]!!.jsonPrimitive.int == 0 && result["workspace_saved"]!!.jsonArray.size == 1 && result["workspace_errors"]!!.jsonArray.isEmpty()); answer("WORKSPACE_AGENT_OK") }
                                 }
                             }

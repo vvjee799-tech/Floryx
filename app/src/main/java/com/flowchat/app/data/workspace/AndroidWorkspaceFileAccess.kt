@@ -134,7 +134,10 @@ class AndroidWorkspaceFileAccess(context: Context) : WorkspaceFileAccess {
 
     override fun exists(location: WorkspaceLocation, path: String): Boolean = resolve(location, WorkspacePaths.relative(path)) != null
 
-    override fun write(location: WorkspaceLocation, path: String, bytes: ByteArray) {
+    override fun write(location: WorkspaceLocation, path: String, bytes: ByteArray) =
+        publishNew(location, path, bytes, java.util.UUID.randomUUID().toString())
+
+    override fun publishNew(location: WorkspaceLocation, path: String, bytes: ByteArray, stagingId: String) {
         check(status(location).access == WorkspaceAccess.ReadWrite) { "The workspace is not writable. Select the folder again." }
         val parts = WorkspacePaths.relative(path).split('/')
         var parent = document(root(Uri.parse(location.treeUri)))
@@ -146,15 +149,36 @@ class AndroidWorkspaceFileAccess(context: Context) : WorkspaceFileAccess {
             }
             check(parent.mime == Document.MIME_TYPE_DIR) { "A parent path is not a folder." }
         }
-        val existing = child(location, parent, parts.last())
-        if (existing != null) check(existing.mime != Document.MIME_TYPE_DIR && existing.flags and Document.FLAG_SUPPORTS_WRITE != 0) {
-            "The destination file is not writable."
-        }
-        val extension = parts.last().substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        val name = parts.last()
+        check(child(location, parent, name) == null) { "The destination already exists." }
+        // SAF has no conditional atomic replace. Only a new document is opened for output.
+        val extension = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
         val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
-        val target = existing?.uri ?: DocumentsContract.createDocument(resolver, parent.uri, mime, parts.last())
-            ?: error("Could not create the destination file.")
-        requireNotNull(resolver.openOutputStream(target, "wt")) { "Could not write the destination file." }.use { it.write(bytes) }
+        val stagingName = ".Floryx-staging-${WorkspacePaths.owner(stagingId)}" + extension.takeIf(String::isNotBlank)?.let { ".$it" }.orEmpty()
+        val staging = child(location, parent, stagingName)?.uri ?: DocumentsContract.createDocument(resolver, parent.uri, mime, stagingName)
+            ?: error("Could not create a staging file. The local result was retained.")
+        var published = false
+        try {
+            val entry = document(staging)
+            check(entry.name == stagingName && entry.mime != Document.MIME_TYPE_DIR && entry.flags and Document.FLAG_SUPPORTS_RENAME != 0) {
+                "The provider cannot rename a verified staging file. The local result was retained."
+            }
+            requireNotNull(resolver.openOutputStream(staging, "wt")) { "Could not write the staging file." }.use { it.write(bytes) }
+            val verified = requireNotNull(resolver.openInputStream(staging)) { "Could not verify the staging file." }.use {
+                BoundedWorkspaceIo.read(it, bytes.size).contentEquals(bytes)
+            }
+            check(verified) { "The staging file could not be verified. The local result was retained." }
+            check(child(location, parent, name) == null) { "The destination already exists." }
+            val target = DocumentsContract.renameDocument(resolver, staging, name)
+                ?: error("Could not publish the staging file. The local result was retained.")
+            check(document(target).name == name) {
+                runCatching { DocumentsContract.deleteDocument(resolver, target) }
+                "The provider changed the requested file name. The local result was retained."
+            }
+            published = true
+        } finally {
+            if (!published) runCatching { DocumentsContract.deleteDocument(resolver, staging) }
+        }
     }
 
     override fun rename(location: WorkspaceLocation, path: String, newName: String): String {

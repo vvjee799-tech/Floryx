@@ -48,4 +48,14 @@ class AppSettingsStoreTest {
         store.setExecutionPermissionMode(ExecutionPermissionMode.RequestReview)
         assertEquals(ExecutionPermissionMode.RequestReview, store.state.value.executionPermissionMode)
     }
+
+    @Test
+    fun behaviorPolicyDefaultsOffAndToggles() {
+        val store = AppSettingsStore(AppSettings())
+        assertFalse(store.state.value.behaviorPolicyEnabled)
+        store.setBehaviorPolicyEnabled(true)
+        assertTrue(store.state.value.behaviorPolicyEnabled)
+        store.setBehaviorPolicyEnabled(false)
+        assertFalse(store.state.value.behaviorPolicyEnabled)
+    }
 }

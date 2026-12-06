@@ -14,7 +14,8 @@ data class TaskExecutionBudgetLimits(
     val totalActiveMillis: Long = 3_600_000L,
     val totalEstimatedTokens: Long = 64_000_000L,
     val maxStages: Int = 8,
-    val maxNoProgress: Int = 8
+    val maxNoProgress: Int = 8,
+    val unrestricted: Boolean = false
 ) {
     init {
         require(stageToolCalls > 0 && stageModelCalls > 0)
@@ -26,20 +27,35 @@ data class TaskExecutionBudgetLimits(
 
     companion object {
         /** Retains the existing command profile's round allowance within a single stage. */
-        fun commandCompatible(maxRounds: Int = 160): TaskExecutionBudgetLimits {
+        fun commandCompatible(maxRounds: Int = 240): TaskExecutionBudgetLimits {
             require(maxRounds > 0 && maxRounds < Int.MAX_VALUE)
             return TaskExecutionBudgetLimits(
                 stageToolCalls = maxRounds,
                 stageModelCalls = maxRounds + 1,
-                stageActiveMillis = 1_800_000L,
+                stageActiveMillis = 3_600_000L,
                 stageEstimatedTokens = 64_000_000L,
                 totalToolCalls = maxRounds,
                 totalModelCalls = maxRounds + 1,
-                totalActiveMillis = 1_800_000L,
+                totalActiveMillis = 3_600_000L,
                 totalEstimatedTokens = 64_000_000L,
                 maxStages = 1
             )
         }
+
+        /** Removes runtime tool, model, time, token, stage, and stagnation limits while keeping telemetry. */
+        fun unrestricted(): TaskExecutionBudgetLimits = TaskExecutionBudgetLimits(
+            stageToolCalls = Int.MAX_VALUE,
+            stageModelCalls = Int.MAX_VALUE,
+            stageActiveMillis = Long.MAX_VALUE,
+            stageEstimatedTokens = Long.MAX_VALUE,
+            totalToolCalls = Int.MAX_VALUE,
+            totalModelCalls = Int.MAX_VALUE,
+            totalActiveMillis = Long.MAX_VALUE,
+            totalEstimatedTokens = Long.MAX_VALUE,
+            maxStages = Int.MAX_VALUE,
+            maxNoProgress = Int.MAX_VALUE,
+            unrestricted = true
+        )
     }
 }
 
@@ -100,7 +116,7 @@ data class TaskExecutionBudgetSnapshot(
 ) {
     /** True when the budget can no longer advance to a fresh stage on resume. */
     val isExhausted: Boolean
-        get() = stoppedReason?.let { reason ->
+        get() = !limits.unrestricted && stoppedReason?.let { reason ->
             reason.isHardStop || (reason in setOf(
                 TaskBudgetStopReason.StageToolCalls,
                 TaskBudgetStopReason.StageModelCalls,
@@ -131,9 +147,14 @@ class TaskExecutionBudget(
     }
 
     @get:Synchronized
+    val isUnrestricted: Boolean
+        get() = state.limits.unrestricted
+
+    @get:Synchronized
     val remainingActiveMillis: Long
         get() {
             sampleActiveTime()
+            if (state.limits.unrestricted) return Long.MAX_VALUE
             return minOf(
                 (state.limits.totalActiveMillis - state.totalActiveMillis).coerceAtLeast(0L),
                 (state.limits.stageActiveMillis - state.stageActiveMillis).coerceAtLeast(0L)
@@ -173,6 +194,7 @@ class TaskExecutionBudget(
     fun checkBeforeOperation(expectedActiveMillis: Long): TaskBudgetDecision {
         require(expectedActiveMillis >= 0L)
         val before = check()
+        if (state.limits.unrestricted) return before
         if (!before.canDispatch || state.stageProgressCount == 0 || state.stageNumber >= state.limits.maxStages) return before
         // A single slow sample cannot consume a fresh stage without doing any work.
         val reserve = expectedActiveMillis.coerceAtMost(state.limits.stageActiveMillis / 2)
@@ -183,6 +205,14 @@ class TaskExecutionBudget(
     /** Reserves one individual call, including each call in a model-produced batch. */
     @Synchronized
     fun reserveTool(): TaskBudgetDecision {
+        if (state.limits.unrestricted) {
+            sampleActiveTime()
+            state = state.copy(
+                totalToolCalls = increment(state.totalToolCalls),
+                stageToolCalls = increment(state.stageToolCalls)
+            )
+            return TaskBudgetDecision(TaskBudgetDisposition.Continue)
+        }
         val before = check()
         if (!before.canDispatch) return before
         state = state.copy(
@@ -200,6 +230,16 @@ class TaskExecutionBudget(
     @Synchronized
     fun reserveModel(estimatedTokens: Long): TaskBudgetDecision {
         require(estimatedTokens >= 0L)
+        if (state.limits.unrestricted) {
+            sampleActiveTime()
+            state = state.copy(
+                totalModelCalls = increment(state.totalModelCalls),
+                stageModelCalls = increment(state.stageModelCalls),
+                totalEstimatedTokens = saturatedAdd(state.totalEstimatedTokens, estimatedTokens),
+                stageEstimatedTokens = saturatedAdd(state.stageEstimatedTokens, estimatedTokens)
+            )
+            return TaskBudgetDecision(TaskBudgetDisposition.Continue)
+        }
         val before = check()
         if (!before.canDispatch) return before
         if (estimatedTokens > state.limits.totalEstimatedTokens - state.totalEstimatedTokens) {
@@ -236,6 +276,7 @@ class TaskExecutionBudget(
      */
     @Synchronized
     fun checkpoint(evidenceRef: String, pendingEffects: Boolean): TaskBudgetDecision {
+        if (state.limits.unrestricted) return TaskBudgetDecision(TaskBudgetDisposition.Continue)
         val before = check()
         if (before.disposition == TaskBudgetDisposition.Stopped) return before
         if (pendingEffects) return boundary(TaskBudgetStopReason.PendingEffects)
@@ -267,6 +308,7 @@ class TaskExecutionBudget(
     }
 
     private fun decision(): TaskBudgetDecision {
+        if (state.limits.unrestricted) return TaskBudgetDecision(TaskBudgetDisposition.Continue)
         state.stoppedReason?.takeIf { it.isHardStop }?.let {
             return TaskBudgetDecision(TaskBudgetDisposition.Stopped, it)
         }

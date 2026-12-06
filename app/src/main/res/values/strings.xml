@@ -37,11 +37,21 @@
     <string name="retry">Retry</string>
     <string name="save">Save</string>
     <string name="copy_message">Copy</string>
+    <string name="copied_message">Copied</string>
     <string name="select_text">Select text</string>
     <string name="delete">Delete</string>
     <string name="cancel">Cancel</string>
     <string name="delete_conversation_title">Delete conversation?</string>
-    <string name="delete_conversation_message">This will delete the conversation and its local messages.</string>
+    <string name="delete_conversation_message">This will delete the conversation, its messages, and its workspace copies in Floryx.</string>
+    <plurals name="delete_conversation_unsaved">
+        <item quantity="one">%d workspace result is still unsaved. You can save it before deleting.</item>
+        <item quantity="other">%d workspace results are still unsaved. You can save them before deleting.</item>
+    </plurals>
+    <string name="delete_conversation_discard">Delete without saving</string>
+    <string name="delete_conversation_save_outputs">Save results</string>
+    <string name="delete_conversation_outputs_changed">The unsaved results changed. Review the updated count before deleting.</string>
+    <string name="delete_conversation_outputs_saved">Workspace results saved.</string>
+    <string name="delete_conversation_workspace_busy">Let the workspace command finish and verify its cleanup, then try again.</string>
     <string name="edit">Edit</string>
     <string name="open">Open</string>
     <string name="active">Active</string>
@@ -56,6 +66,7 @@
     <string name="appearance_light">Light</string>
     <string name="appearance_dark">Dark</string>
     <string name="provider_configuration">Provider configuration</string>
+    <string name="new_chat_model_required">Enable or select an available model in Model provider configuration.</string>
     <string name="provider_presets">Presets</string>
     <string name="custom_configuration">Custom configuration</string>
     <string name="no_provider_selected">No provider selected</string>
@@ -457,6 +468,8 @@
     <string name="floating_confirmation_reject">Decline</string>
     <string name="usage_title">Usage and balance</string>
     <string name="usage_enable">Show usage and balance</string>
+    <string name="behavior_policy_title">Behavior constraints</string>
+    <string name="behavior_policy_subtitle">Inject built-in reply and task discipline rules (uses extra context)</string>
     <string name="usage_setting_description">Show token usage and account balance. DeepSeek only for now.</string>
     <string name="usage_empty">No usage recorded</string>
     <string name="usage_unsupported">DeepSeek only</string>
@@ -704,5 +717,5 @@
     <string name="execution_permission_review">Request review</string>
     <string name="execution_permission_review_desc">Ask before sensitive actions</string>
     <string name="execution_permission_full">Full access</string>
-    <string name="execution_permission_full_desc">Run without approval prompts</string>
+    <string name="execution_permission_full_desc">No prompts, no step or stall limits</string>
 </resources>

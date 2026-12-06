@@ -17,6 +17,7 @@ class ChatViewModel @Inject constructor(internal val runtime: ChatTaskRuntime) :
     val uiState get() = runtime.uiState
     val workspaceState get() = runtime.workspaceState
     val balanceState get() = runtime.balanceState
+    val newChatNeedsModel get() = runtime.newChatNeedsModel
 
     fun loadModelOptions() = runtime.loadModelOptions()
     fun loadOlderMessages() = runtime.loadOlderMessages()
@@ -39,6 +40,7 @@ class ChatViewModel @Inject constructor(internal val runtime: ChatTaskRuntime) :
     fun setThinkingEnabled(enabled: Boolean) = runtime.setThinkingEnabled(enabled)
     fun setThinkingEffort(effort: ThinkingEffort) = runtime.setThinkingEffort(effort)
     fun setMemoryEnabled(enabled: Boolean) = runtime.setMemoryEnabled(enabled)
+    fun setBehaviorPolicyEnabled(enabled: Boolean) = runtime.setBehaviorPolicyEnabled(enabled)
     fun setPowerModeEnabled(enabled: Boolean) = runtime.setPowerModeEnabled(enabled)
     fun setBackgroundExecutionEnabled(enabled: Boolean) = runtime.setBackgroundExecutionEnabled(enabled)
     fun setCommandExecutionEnabled(enabled: Boolean) = runtime.setCommandExecutionEnabled(enabled)
@@ -65,8 +67,11 @@ class ChatViewModel @Inject constructor(internal val runtime: ChatTaskRuntime) :
     fun reportError(message: String) = runtime.reportError(message)
     fun dismissUsageAccessPermissionRequest() = runtime.dismissUsageAccessPermissionRequest()
     fun selectConversation(id: String) = runtime.selectConversation(id)
-    fun deleteConversation(id: String) = runtime.deleteConversation(id)
+    suspend fun unsavedConversationOutputs(id: String) = runtime.unsavedConversationOutputs(id)
+    suspend fun saveConversationOutputs(id: String, reviewed: Set<String>) = runtime.saveConversationOutputs(id, reviewed)
+    suspend fun deleteConversation(id: String, reviewed: Set<String>) = runtime.deleteConversation(id, reviewed)
     fun newConversation() = runtime.newConversation()
+    fun dismissNewChatNeedsModel() = runtime.dismissNewChatNeedsModel()
     fun updateConversationSettings(
         assistantName: String,
         assistantAvatarPath: String?,

@@ -30,7 +30,8 @@ data class AppSettings(
     /** Process-local: even switching away and back invalidates an older phone plan. */
     val deviceConfigurationVersion: Long = 0L,
     val assistantModelSelection: AssistantModelSelection? = null,
-    val executionPermissionMode: ExecutionPermissionMode = ExecutionPermissionMode.RequestReview
+    val executionPermissionMode: ExecutionPermissionMode = ExecutionPermissionMode.RequestReview,
+    val behaviorPolicyEnabled: Boolean = false
 )
 
 @Singleton
@@ -73,6 +74,8 @@ class AppSettingsStore private constructor(
 
     fun setMemoryEnabled(enabled: Boolean) = update(MemoryEnabledKey, enabled) { copy(memoryEnabled = enabled) }
 
+    fun setBehaviorPolicyEnabled(enabled: Boolean) = update(BehaviorPolicyEnabledKey, enabled) { copy(behaviorPolicyEnabled = enabled) }
+
     fun setPowerModeEnabled(enabled: Boolean) =
         update(PowerModeEnabledKey, enabled) { copy(powerModeEnabled = enabled) }
 
@@ -108,6 +111,7 @@ class AppSettingsStore private constructor(
     private companion object {
         const val PreferencesName = "app_controls"
         const val CommandExecutionKey = "command_execution_enabled"
+        const val BehaviorPolicyEnabledKey = "behavior_policy_enabled"
         const val MemoryEnabledKey = "memory_enabled"
         const val PowerModeEnabledKey = "power_mode_enabled"
         const val PowerConnectionModeKey = "power_connection_mode"
@@ -163,7 +167,8 @@ class AppSettingsStore private constructor(
                 },
                 executionPermissionMode = ExecutionPermissionMode.entries.firstOrNull {
                     it.name == getString(ExecutionPermissionModeKey, null)
-                } ?: ExecutionPermissionMode.RequestReview
+                } ?: ExecutionPermissionMode.RequestReview,
+                behaviorPolicyEnabled = getBoolean(BehaviorPolicyEnabledKey, false)
             )
         }
     }

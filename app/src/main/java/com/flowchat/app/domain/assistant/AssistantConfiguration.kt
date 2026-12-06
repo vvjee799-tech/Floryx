@@ -33,4 +33,23 @@ object AssistantConfiguration {
             available.singleOrNull { it.id == chosen.providerId && it.isEnabled &&
                 ProviderConfigValidator.validate(it).isEmpty() }
         }
+
+    suspend fun resolve(
+        selected: AssistantModelSelection?,
+        available: List<ProviderConfig>,
+        conversations: List<Conversation>,
+        hasApiKey: suspend (ProviderConfig) -> Boolean
+    ): Pair<AssistantModelSelection, ProviderConfig>? {
+        if (selected != null) {
+            provider(selected, available)?.let { return selected to it }
+            if (available.any { it.id == selected.providerId }) return null
+        }
+        conversations.firstOrNull { !it.isArchived }?.let { recent ->
+            val choice = AssistantModelSelection.from(recent)
+            provider(choice, available)?.let { return choice to it }
+        }
+        val valid = available.filter { it.isEnabled && ProviderConfigValidator.validate(it).isEmpty() }
+        val fallback = valid.firstOrNull { hasApiKey(it) } ?: valid.firstOrNull() ?: return null
+        return AssistantModelSelection(fallback.id, fallback.defaultModel) to fallback
+    }
 }

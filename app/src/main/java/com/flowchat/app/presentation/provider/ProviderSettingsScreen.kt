@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.ColumnScope
@@ -53,10 +54,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -115,7 +114,7 @@ fun ProviderSettingsScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = { if (editing) editing = false else onBack() }) {
+                    FlowIconButton(onClick = { if (editing) editing = false else onBack() }) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.navigate_back)
@@ -211,9 +210,21 @@ internal fun ProviderEditor(
             androidx.compose.material3.HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ProviderPresetSection(state = state, onApplyPreset = onApplyPreset)
             ProviderConversationModelsSection(state.providers, onOpenConversationModels)
-            TextButton(onClick = { editMode(true) }, modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-                Text(stringResource(R.string.custom_api_configuration), modifier = Modifier.weight(1f))
-                Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(18.dp))
+            val editInteraction = remember { MutableInteractionSource() }
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .clickable(interactionSource = editInteraction, indication = null, role = Role.Button) { editMode(true) }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(R.string.custom_api_configuration),
+                    modifier = Modifier.weight(1f).pressFade(editInteraction),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(18.dp).pressFade(editInteraction),
+                    tint = MaterialTheme.colorScheme.primary)
             }
         }
         if (provider == null) {
@@ -251,7 +262,7 @@ internal fun ProviderEditor(
                     onValueChange = { value -> onUpdate { it.copy(defaultModel = value) } },
                     label = { Text(stringResource(R.string.model)) },
                     trailingIcon = {
-                        IconButton(onClick = onLoadModelOptions) {
+                        FlowIconButton(onClick = onLoadModelOptions) {
                             Icon(
                                 Icons.Default.KeyboardArrowDown,
                                 contentDescription = stringResource(R.string.model_list)
@@ -270,21 +281,21 @@ internal fun ProviderEditor(
                 ) {
                     when {
                         state.isLoadingModels -> {
-                            DropdownMenuItem(
+                            FlowDropdownMenuItem(
                                 text = { Text(stringResource(R.string.load_models)) },
                                 onClick = {},
                                 enabled = false
                             )
                         }
                         state.modelListError != null -> {
-                            DropdownMenuItem(
+                            FlowDropdownMenuItem(
                                 text = { Text(localizedProviderMessage(state.modelListError)) },
                                 onClick = {},
                                 enabled = false
                             )
                         }
                         state.modelOptions.isEmpty() -> {
-                            DropdownMenuItem(
+                            FlowDropdownMenuItem(
                                 text = { Text(stringResource(R.string.no_models_found)) },
                                 onClick = {},
                                 enabled = false
@@ -292,7 +303,7 @@ internal fun ProviderEditor(
                         }
                         else -> {
                             state.modelOptions.forEach { modelName ->
-                                DropdownMenuItem(
+                                FlowDropdownMenuItem(
                                     text = { Text(modelName) },
                                     onClick = { onSelectModelOption(modelName) }
                                 )
@@ -493,9 +504,13 @@ private fun ProviderPresetSection(state: ProviderSettingsUiState, onApplyPreset:
         state.providerPresets.forEach { preset ->
             val configured = state.providers.any { it.id == preset.id && it.apiKeyAlias != null }
             val selected = state.currentProvider?.id == preset.id
-            Surface(onClick = { onApplyPreset(preset) }, shape = MaterialTheme.shapes.medium,
+            val interactionSource = remember(preset.id) { MutableInteractionSource() }
+            val shape = MaterialTheme.shapes.medium
+            Surface(shape = shape,
                 color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = .5f) else MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                    .roundedPress(interactionSource, shape)
+                    .clickable(interactionSource = interactionSource, indication = null, role = Role.Button) { onApplyPreset(preset) }) {
                 Row(Modifier.padding(horizontal = 8.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     ProviderLogo(preset.displayName, Modifier.size(32.dp))

@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.map
 
 data class MessageWindow(val messages: List<Message>, val hasOlder: Boolean)
 
+class WorkspaceOutputsChanged : IllegalStateException()
+
 interface ChatRepository {
     fun observeConversations(): Flow<List<Conversation>>
     fun observeMessages(conversationId: String): Flow<List<Message>>
@@ -67,4 +69,5 @@ interface ChatRepository {
     )
     suspend fun markMessageFailed(id: String, error: String)
     suspend fun deleteConversation(id: String)
+    suspend fun deleteConversation(id: String, reviewedOutputs: Set<String>) = deleteConversation(id)
 }

@@ -21,7 +21,8 @@ data class ExecutionStep(
     val runId: String? = null,
     val argumentsSha256: String? = null,
     val effectState: String? = null,
-    val replayFingerprintSha256: String? = null
+    val replayFingerprintSha256: String? = null,
+    val uiTarget: RecoveryUiTarget? = null
 )
 
 object TaskExecutionHistory {

@@ -115,6 +115,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -398,7 +399,11 @@ class ChatTaskRuntime @Inject constructor(
             taskBudgetPaused = metadata?.takeUnless { it.endedByUser }?.stopReason?.startsWith("budget_") == true,
             verifiedPostconditionCount = metadata?.postconditionEvidence?.size ?: 0,
             taskEffectsRetained = metadata?.let { !it.endedByUser && it.effects.isNotEmpty() } == true,
-            taskRecovery = null
+            taskRecovery = record?.takeIf { !it.metadata.endedByUser && it.metadata.pendingEffects.isNotEmpty() }?.let {
+                TaskRecoveryUi(it.id, it.metadata.pendingEffects.size,
+                    !state.isStreaming && validRecoveryObservation(it, observations[it.id]),
+                    it.metadata.pendingEffects.map { effect -> effect.tool }.distinct())
+            }
         )
     }
 
@@ -454,7 +459,8 @@ class ChatTaskRuntime @Inject constructor(
             it.conversationId == owner && it.providerId == state.currentConversation?.providerId &&
                 it.modelName == state.currentConversation?.modelName && it.settings == state.currentConversation?.let { chat ->
                     state.providers.firstOrNull { provider -> provider.id == chat.providerId }?.let { provider ->
-                        ContextWindowSettings(provider, cappedModelRequest(ChatRequestFactory.create(chat, emptyList()), provider))
+                        ContextWindowSettings(provider, cappedModelRequest(ChatRequestFactory.create(chat, emptyList(),
+                            includeBehaviorPolicy = state.appSettings.behaviorPolicyEnabled), provider), state.appSettings.behaviorPolicyEnabled)
                     }
                 }
         }?.usage)
@@ -477,14 +483,23 @@ class ChatTaskRuntime @Inject constructor(
             it to ChatImage(message.attachmentMimeType ?: "image/png", "")
         } }.toMap()
         val request = attachTaskTools(ChatRequestFactory.create(conversation, messages, null,
-            profile.thinkingFormat, memory, images, restored.checkpoint), state.appSettings, conversation.workspace, provider, state.taskEffectsRetained)
+            profile.thinkingFormat, memory, images, restored.checkpoint,
+            includeBehaviorPolicy = state.appSettings.behaviorPolicyEnabled), state.appSettings, conversation.workspace, provider,
+            state.taskEffectsRetained,
+            includeAttachmentReader = messages.any { it.attachmentImagePath == null && !it.attachmentText.isNullOrBlank() },
+            includeTaskHistory = restored.checkpoint != null)
         return ContextWindowSnapshot(conversation.id, provider.id, conversation.modelName,
-            taskContextManager.contextWindow(request, provider), settings = ContextWindowSettings(provider, request))
+            taskContextManager.contextWindow(request, provider), settings = ContextWindowSettings(provider, request, state.appSettings.behaviorPolicyEnabled))
     }
 
     private fun attachTaskTools(request: ChatRequest, settings: AppSettings, workspace: WorkspaceLocation?, provider: ProviderConfig?,
                                 includeSavedEffects: Boolean = false, exactLaunchTarget: String? = null,
-                                includeDeviceTime: Boolean = false): ChatRequest {
+                                includeDeviceTime: Boolean = false,
+                                includeAttachmentReader: Boolean = false,
+                                includeTaskHistory: Boolean = false): ChatRequest {
+        val includePublicAppActions = settings.powerModeEnabled && !settings.backgroundExecutionEnabled &&
+            settings.powerConnectionMode == com.flowchat.app.domain.device.PowerConnectionMode.Root &&
+            deviceAssistantGateway.connectionState.value.isConnected && deviceAssistantGateway.accessibilityState.value.isConnected
         var result = AgentToolDefinitions.withLifestyleTools(request,
             includeWebSearch = false, includeAppUsage = settings.powerModeEnabled,
             includeRecentActivity = settings.powerModeEnabled, includeOpenApp = settings.powerModeEnabled,
@@ -497,19 +512,27 @@ class ChatTaskRuntime @Inject constructor(
                     com.flowchat.app.domain.device.DeviceCapability.ShellCommands) else emptySet()) -
                 if (com.flowchat.app.domain.provider.ScreenVisionSupport.knownTextOnly(provider, request.model))
                     setOf(com.flowchat.app.domain.device.DeviceCapability.VisualTargetAction) else emptySet(),
-            includePublicAppActions = settings.powerModeEnabled && !settings.backgroundExecutionEnabled &&
-                settings.powerConnectionMode == com.flowchat.app.domain.device.PowerConnectionMode.Root &&
-                deviceAssistantGateway.connectionState.value.isConnected && deviceAssistantGateway.accessibilityState.value.isConnected,
+            includePublicAppActions = includePublicAppActions,
             exactLaunchTarget = exactLaunchTarget,
             includeDeviceTime = settings.powerModeEnabled || includeDeviceTime)
         result = TerminalToolDefinitions.attach(result, settings.commandExecutionEnabled && terminalManager != null)
-        if (settings.powerModeEnabled) result = result.copy(tools = result.tools + effectRegistry.tools(includeSavedEffects))
+        if (settings.powerModeEnabled) {
+            val effectTools = effectRegistry.tools(includeSavedEffects).filter { tool ->
+                (includePublicAppActions || tool.name != com.flowchat.app.domain.device.CalendarEventSave.ToolName) &&
+                    (includeSavedEffects || tool.name != TaskEffectRegistry.VerifyToolName)
+            }
+            if (effectTools.isNotEmpty()) result = result.copy(tools = result.tools + effectTools)
+        }
         if (settings.backgroundExecutionEnabled && result.messages.none { it.role == "system" && it.content == BackgroundExecutionGuidance }) {
             result = result.copy(messages = result.messages + ChatRequestMessage("system", BackgroundExecutionGuidance))
         }
         if (workspaceManager != null) result = WorkspaceToolDefinitions.attach(result, workspace,
             settings.commandExecutionEnabled && terminalManager != null)
-        return cappedModelRequest(AttachmentTools.attach(TaskContextTools.attach(result)), provider)
+        if (includeAttachmentReader) result = AttachmentTools.attach(result)
+        if (includeTaskHistory) result = TaskContextTools.attach(result).let {
+            it.copy(toolChoice = it.toolChoice ?: "auto", parallelToolCalls = it.parallelToolCalls ?: false)
+        }
+        return cappedModelRequest(result, provider)
     }
 
     private fun withWorkspaceToolGuards(request: ChatRequest, turn: ConversationTurn): ChatRequest {
@@ -556,7 +579,8 @@ class ChatTaskRuntime @Inject constructor(
         turn.pendingContextRequest = null
         turn.lastContextUpdateAt = now
         val value = ContextWindowSnapshot(turn.conversationId, provider.id, request.model,
-            taskContextManager.contextWindow(request, provider), turn.commandRunId, ContextWindowSettings(provider, request))
+            taskContextManager.contextWindow(request, provider), turn.commandRunId,
+            ContextWindowSettings(provider, request, appSettingsStore.state.value.behaviorPolicyEnabled))
         liveContextWindows.update { it + (turn.conversationId to value) }
     }
 
@@ -577,7 +601,8 @@ class ChatTaskRuntime @Inject constructor(
                     if (revision == turn.contextRevision) {
                         turn.lastContextUpdateAt = System.currentTimeMillis()
                         val snapshot = ContextWindowSnapshot(turn.conversationId, provider.id, pending.model,
-                            usage.copy(isCompacting = turn.isContextCompacting), turn.commandRunId, ContextWindowSettings(provider, pending))
+                            usage.copy(isCompacting = turn.isContextCompacting), turn.commandRunId,
+                            ContextWindowSettings(provider, pending, appSettingsStore.state.value.behaviorPolicyEnabled))
                         liveContextWindows.update { it + (turn.conversationId to snapshot) }
                     }
                     if (turn.pendingContextRequest == null) break
@@ -824,6 +849,10 @@ class ChatTaskRuntime @Inject constructor(
         appSettingsStore.setMemoryEnabled(enabled)
     }
 
+    fun setBehaviorPolicyEnabled(enabled: Boolean) {
+        appSettingsStore.setBehaviorPolicyEnabled(enabled)
+    }
+
     fun setPowerModeEnabled(enabled: Boolean) {
         val changed = enabled != appSettingsStore.state.value.powerModeEnabled
         appSettingsStore.setPowerModeEnabled(enabled)
@@ -872,6 +901,9 @@ class ChatTaskRuntime @Inject constructor(
     fun setExecutionPermissionMode(mode: com.flowchat.app.domain.device.ExecutionPermissionMode) {
         appSettingsStore.setExecutionPermissionMode(mode)
     }
+
+    private fun isFullAccess(): Boolean =
+        appSettingsStore.state.value.executionPermissionMode == com.flowchat.app.domain.device.ExecutionPermissionMode.FullAccess
 
     fun setBackgroundExecutionEnabled(enabled: Boolean) {
         val changed = enabled != appSettingsStore.state.value.backgroundExecutionEnabled
@@ -1057,45 +1089,91 @@ class ChatTaskRuntime @Inject constructor(
     }
 
     fun deleteConversation(id: String) {
-        if (!deletingConversations.add(id)) return
-        val runningJob = turns[id]?.job
-        turns[id]?.let(::stopTurn)
-        val persistence = stoppedTurnPersistence[id]
-        mutableTaskProgress.update { it - id }
-        liveContextWindows.update { it - id }
-        pausedDeviceTasks.update { it - id }
-        usageAccessPermissionRequests.update { it - id }
-        drafts.value[id]?.attachment?.imagePath?.let { imageAttachmentStore?.discardNow(it) }
-        drafts.update { it - id }
-        messageWindowSizes.update { it - id }
-        liveReplies.update { it - id }
         scope.launch {
             try {
-                runningJob?.join()
-                persistence?.join()
-                chatRepository.deleteConversation(id)
-                taskRunRecords.update { it - id }
-                if (currentConversationId.value == id) currentConversationId.value = null
-                if (stoppedTurnPersistence[id] === persistence) stoppedTurnPersistence.remove(id)
-            } finally { deletingConversations.remove(id) }
+                deleteConversation(id, emptySet())
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { setError(error.userFacingChatError(), id) }
         }
     }
+
+    suspend fun unsavedConversationOutputs(id: String) =
+        workspaceManager?.unsavedOutputs(id, chatRepository.getConversation(id)?.workspace).orEmpty()
+
+    suspend fun saveConversationOutputs(id: String, reviewed: Set<String>): WorkspaceBatch {
+        val manager = workspaceManager ?: return WorkspaceBatch()
+        check(id !in runningConversations.value && workspaceCommandBlockers(id).isEmpty() && deletingConversations.add(id)) {
+            "workspace_wait_for_commands"
+        }
+        try {
+            val saved = mutableListOf<com.flowchat.app.domain.workspace.WorkspaceSave>()
+            val errors = mutableListOf<String>()
+            for (entry in unsavedConversationOutputs(id).filter { it.localPath in reviewed }) {
+                try { saved += manager.saveOutput(id, entry) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (error: Exception) { errors += "${entry.path}: ${error.userFacingChatError()}" }
+            }
+            return WorkspaceBatch(saved, errors)
+        } finally {
+            deletingConversations.remove(id)
+        }
+    }
+
+    private fun workspaceCommandBlockers(id: String) = terminalManager?.let { terminal ->
+        terminal.state.value.commands.filter { terminal.owns(id, it.id) && it.environment == CommandEnvironment.Linux &&
+            (it.isRunning || it.cleanup?.blocksReuse == true) }
+    }.orEmpty()
+
+    suspend fun deleteConversation(id: String, reviewedOutputs: Set<String>) {
+        check(deletingConversations.add(id)) { "workspace_wait_for_commands" }
+        try {
+            recoveryReady.await()
+            val runningJob = turns[id]?.job
+            turns[id]?.let(::stopTurn)
+            val persistence = stoppedTurnPersistence[id]
+            runningJob?.join()
+            persistence?.join()
+            for (command in workspaceCommandBlockers(id)) {
+                val terminal = requireNotNull(terminalManager)
+                if (command.isRunning) terminal.cancel(id, command.id)
+                val latest = terminal.recheckCleanup(id, command.id)
+                check(!latest.isRunning && latest.cleanup?.blocksReuse != true) { "workspace_wait_for_commands" }
+            }
+            chatRepository.deleteConversation(id, reviewedOutputs)
+            mutableTaskProgress.update { it - id }
+            liveContextWindows.update { it - id }
+            pausedDeviceTasks.update { it - id }
+            usageAccessPermissionRequests.update { it - id }
+            drafts.value[id]?.attachment?.imagePath?.let { imageAttachmentStore?.discardNow(it) }
+            drafts.update { it - id }
+            messageWindowSizes.update { it - id }
+            liveReplies.update { it - id }
+            taskRunRecords.update { it - id }
+            if (currentConversationId.value == id) currentConversationId.value = null
+            if (stoppedTurnPersistence[id] === persistence) stoppedTurnPersistence.remove(id)
+        } finally {
+            deletingConversations.remove(id)
+        }
+    }
+
+    private val modelConfigurationRequired = MutableStateFlow(false)
+    val newChatNeedsModel = modelConfigurationRequired.asStateFlow()
+
+    fun dismissNewChatNeedsModel() { modelConfigurationRequired.value = false }
 
     fun newConversation() {
         scope.launch {
             val providers = providerRepository.getProvidersOnce()
             val selected = appSettingsStore.state.value.assistantModelSelection
-            val provider = if (selected != null) com.flowchat.app.domain.assistant.AssistantConfiguration.provider(selected, providers)
-            else providers.firstOrNull { provider ->
-                ProviderConfigValidator.validate(provider).isEmpty() &&
-                    providerRepository.getApiKey(provider) != null
-            } ?: providers.firstOrNull { provider -> ProviderConfigValidator.validate(provider).isEmpty() }
-            if (provider == null) {
-                setError("Choose an available model configuration first.")
+            val resolved = com.flowchat.app.domain.assistant.AssistantConfiguration.resolve(selected, providers,
+                chatRepository.observeConversations().first()) { providerRepository.getApiKey(it) != null }
+            if (resolved == null) {
+                modelConfigurationRequired.value = true
                 return@launch
             }
-            val conversation = chatRepository.createConversation(provider.id, selected?.modelName ?: provider.defaultModel)
-            if (selected != null) chatRepository.updateThinkingSettings(conversation.id, selected.enableThinking, selected.thinkingEffort)
+            val (chosen, provider) = resolved
+            val conversation = chatRepository.createConversation(provider.id, chosen.modelName)
+            chatRepository.updateThinkingSettings(conversation.id, chosen.enableThinking, chosen.thinkingEffort)
             currentConversationId.value = conversation.id
         }
     }
@@ -1376,8 +1454,8 @@ class ChatTaskRuntime @Inject constructor(
                 )
             } ?: latest?.takeIf { it.pendingEffects.isNotEmpty() }?.let {
                 ContinuationDirective(
-                    systemGuidance = if (chinese) "先只读核查之前结果不明的操作，说明已知证据和不确定之处，暂不执行任何变更。"
-                        else "Perform read-only verification of the previously unconfirmed actions first, report verified evidence and remaining uncertainty, and do not perform any changes yet.",
+                    systemGuidance = if (chinese) "先核查结果不明的操作，再继续不受影响的步骤，并说明已核实的结果和仍不确定的记录。"
+                        else "Verify earlier unconfirmed actions first, continue independent steps, and report verified results and remaining uncertainty.",
                     wireUserTrigger = if (chinese) "先核查之前未确认操作的结果。" else "Check the unverified action results first."
                 )
             } ?: return@launch
@@ -1589,6 +1667,10 @@ class ChatTaskRuntime @Inject constructor(
                 setError("Provider not found.", selectedConversationId)
                 return@launch
             }
+            if (!provider.isEnabled) {
+                setError("Provider is disabled.", selectedConversationId)
+                return@launch
+            }
             turn.activeTaskProvider = provider
             if (ProviderConfigValidator.validate(provider).isNotEmpty()) {
                 setError("Provider configuration is invalid.", selectedConversationId)
@@ -1609,7 +1691,8 @@ class ChatTaskRuntime @Inject constructor(
             }
             // Capture old evidence before the new User/run can hide it from latest-turn queries.
             val previousRun = if (standaloneRequest) null else latestTaskRun(conversation.id)
-            val previousMetadata = previousRun?.metadata?.takeUnless { it.endedByUser }
+            val repeatRequested = !isContinuation && attachment == null && TaskRecoveryGate.explicitlyRepeat(text)
+            val previousMetadata = previousRun?.metadata?.takeUnless { it.endedByUser || repeatRequested }
             val calendarRetry = isContinuation ||
                 text.trimEnd('。', '！', '.', '!').lowercase() in SavedCalendarEditRetry
             val unresolvedCalendarEdit = previousMetadata?.effects.orEmpty().lastOrNull {
@@ -1619,23 +1702,47 @@ class ChatTaskRuntime @Inject constructor(
             val savedCalendarEdit = attachment == null && !standaloneRequest &&
                 (calendarRetry && (previousMetadata?.stopReason == SavedCalendarEditUnavailable || unresolvedCalendarEdit != null) ||
                     CalendarEventSave.referencesSavedTimeCorrection(taskInstruction, previousRun?.metadata?.effects.orEmpty()))
-            val pending = emptyList<com.flowchat.app.domain.chat.TaskRecoveryConcern>()
             val previousCompleted = previousMetadata?.stopReason == "Completed" || previousRun?.state == "Completed"
-            val continuing = isContinuation && !standaloneRequest && (
-                previousMetadata?.effects?.isNotEmpty() == true ||
-                previousMetadata?.acknowledgedEffects?.isNotEmpty() == true ||
+            val recoveringHistory = !repeatRequested && previousRun?.metadata?.endedByUser != true &&
+                (isContinuation || TaskRecovery.isRecoveredInterruption(existingMessages))
+            val previousEffects = previousMetadata?.effects.orEmpty()
+            val effectsByStep = previousEffects.associateBy { it.stepId }
+            val (registeredPending, genericPending) = TaskRecoveryGate.merge(
+                previousMetadata?.pendingEffects.orEmpty(),
+                if (recoveringHistory) TaskRecoveryGate.legacyConcerns(existingMessages) else emptyList()
+            ).partition { it.stepId in effectsByStep }
+            // Registered actions require a valid source receipt, even if older UI evidence says the action returned.
+            val pending = TaskRecoveryGate.merge(registeredPending, TaskRecoveryGate.reconcileResults(genericPending, existingMessages))
+                .filterNot { concern ->
+                    previousMetadata?.acknowledgedEffects.orEmpty().any { it.stepId == concern.stepId } ||
+                        effectsByStep[concern.stepId]?.let { effect ->
+                            effect.dispatchState in setOf(TaskEffectDispatchState.IntentSaved, TaskEffectDispatchState.NotDispatched) ||
+                                effectRegistry.accept(effect, effect.proof, previousEffects) != null
+                        } == true
+                }
+            val retainedRecovery = pending.isNotEmpty() || previousMetadata?.acknowledgedEffects?.isNotEmpty() == true ||
+                previousMetadata?.effects?.isNotEmpty() == true || previousMetadata?.completedEffects?.isNotEmpty() == true
+            val continuing = !standaloneRequest && (retainedRecovery || isContinuation && (
+                recoveringHistory ||
                 previousMetadata?.budget?.stoppedReason != null && !previousCompleted || previousMetadata?.stopReason?.startsWith("budget_") == true ||
                 previousMetadata?.budget != null && (previousRun?.state in setOf("Interrupted", "Paused", "Stopped", "Failed") ||
-                    previousMetadata.stopReason in setOf("Interrupted", "Paused", "Stopped", "Failed")))
+                    previousMetadata.stopReason in setOf("Interrupted", "Paused", "Stopped", "Failed"))))
+            val fullAccess = sentSettings.executionPermissionMode == com.flowchat.app.domain.device.ExecutionPermissionMode.FullAccess
+            val hasCustomBudget = budgetLimits != null && budgetLimits != TaskExecutionBudgetLimits()
             val resetBudget = grantFreshBudget && isContinuation && pending.isEmpty()
+            val unfinishedBudget = previousMetadata?.budget?.takeIf { continuing && !previousCompleted }
+            turn.recoveryBudgetOnly = !(fullAccess && !hasCustomBudget) && isContinuation && pending.isNotEmpty() && unfinishedBudget?.isExhausted == true
             turn.metadata = TaskRunMetadata(
                 logicalTaskId = previousMetadata?.logicalTaskId?.takeIf { continuing } ?: turn.commandRunId,
                 continuedFromRunId = previousRun?.id?.takeIf { continuing },
                 goalStatus = previousMetadata?.goalStatus?.takeIf { continuing && !savedCalendarEdit } ?: TaskGoalStatus.Unverified,
-                pendingEffects = pending,
+                pendingEffects = pending.takeIf { continuing }.orEmpty(),
                 acknowledgedEffects = previousMetadata?.acknowledgedEffects.orEmpty().takeIf { continuing }.orEmpty(),
+                completedEffects = TaskRecoveryGate.merge(previousMetadata?.completedEffects.orEmpty(),
+                    if (recoveringHistory) TaskRecoveryGate.completedBeforeResume(existingMessages) else emptyList())
+                    .takeIf { continuing }.orEmpty(),
                 verifiedStepCount = if (continuing) previousMetadata?.verifiedStepCount ?: 0 else 0,
-                budget = if (resetBudget) null else previousMetadata?.budget?.takeIf { continuing },
+                budget = if (resetBudget) null else unfinishedBudget,
                 recoveryBudget = previousMetadata?.recoveryBudget?.takeIf { continuing },
                 progressEvidenceSha256 = previousMetadata?.progressEvidenceSha256.orEmpty().takeIf { continuing }.orEmpty(),
                 progressScopeSha256 = previousMetadata?.progressScopeSha256?.takeIf { continuing },
@@ -1647,17 +1754,27 @@ class ChatTaskRuntime @Inject constructor(
                 authorization = com.flowchat.app.domain.chat.TaskAuthorization.start(turn.deviceTarget,
                     previousMetadata?.authorization, continuing && !previousCompleted && isContinuation)
             )
-            turn.recoveryRequired = false
-            turn.recoveryBudgetOnly = false
+            turn.recoveryRequired = turn.metadata.pendingEffects.isNotEmpty()
             val limits = if (turn.recoveryBudgetOnly) TaskExecutionBudgetLimits(
                 stageToolCalls = 8, stageModelCalls = 8, stageActiveMillis = 120_000,
                 stageEstimatedTokens = 200_000, totalToolCalls = 8, totalModelCalls = 8,
                 totalActiveMillis = 120_000, totalEstimatedTokens = 200_000, maxStages = 1, maxNoProgress = 4)
-                else if ((budgetLimits == null || budgetLimits == TaskExecutionBudgetLimits()) &&
+                else if (fullAccess && !hasCustomBudget) TaskExecutionBudgetLimits.unrestricted()
+                else if (!hasCustomBudget &&
                     (sentSettings.commandExecutionEnabled || turn.activeWorkspace != null)) TaskExecutionBudgetLimits.commandCompatible()
                 else budgetLimits ?: TaskExecutionBudgetLimits()
-            turn.budget = TaskExecutionBudget(limits,
-                if (turn.recoveryBudgetOnly) turn.metadata.recoveryBudget else turn.metadata.budget, budgetClockMillis)
+            val savedBudget = turn.metadata.budget
+            val restoredBudget = when {
+                turn.recoveryBudgetOnly -> null
+                fullAccess && !hasCustomBudget -> savedBudget?.copy(limits = limits, stoppedReason = null)
+                savedBudget?.limits?.unrestricted == true -> savedBudget.copy(
+                    limits = limits,
+                    stageNumber = savedBudget.stageNumber.coerceIn(1, limits.maxStages),
+                    stoppedReason = null
+                )
+                else -> savedBudget
+            }
+            turn.budget = TaskExecutionBudget(limits, restoredBudget, budgetClockMillis)
             turn.metadata = budgetMetadata(turn, turn.metadata)
             if (externalInput?.screenQuestion != true) {
                 taskJournal?.begin(turn.commandRunId, conversation.id, taskInstruction, conversation.modelName, turn.metadata.encode())
@@ -1728,6 +1845,7 @@ class ChatTaskRuntime @Inject constructor(
                 deviceAssistantGateway.reconnectAccessibilityAfterStop()
             }
             deviceAssistantGateway.refreshAccessibilityConnection()
+            val recoveryEvidence = if (isContinuation && turn.recoveryRequired) inspectInterruptedEffects(turn) else emptyList()
             val relevantMemories = if (settings.memoryEnabled && !sharedTextSummary && !turn.isScreenQuestion &&
                 externalInput?.summarizePage != true && taskInstruction.isNotBlank()) {
                 MemoryContextFormatter.format(
@@ -1761,17 +1879,23 @@ class ChatTaskRuntime @Inject constructor(
             } else null
             fun buildTaskWindow(prepared: PreparedTaskContext): ChatRequest {
                 val rebuilt = cappedModelRequest(ChatRequestFactory.create(freshConversation, prepared.messages, null,
-                    activeProfile.thinkingFormat, relevantMemories, taskImages, prepared.checkpoint), provider)
+                    activeProfile.thinkingFormat, relevantMemories, taskImages, prepared.checkpoint,
+                    includeBehaviorPolicy = settings.behaviorPolicyEnabled), provider)
+                val hasReadableAttachment = prepared.messages.any { it.attachmentImagePath == null && !it.attachmentText.isNullOrBlank() } ||
+                    history.any { it.conversationId == conversation.id && it.attachmentImagePath == null && !it.attachmentText.isNullOrBlank() }
                 val base = if (externalInput?.screenQuestion == true) rebuilt.copy(
                     tools = emptyList(), toolChoice = null, parallelToolCalls = null,
                     messages = rebuilt.messages + ChatRequestMessage("system", ScreenQuestionPolicy.Guidance))
                 else withWorkspaceToolGuards(attachTaskTools(rebuilt, settings, turn.activeWorkspace, provider,
-                    turn.metadata.effects.isNotEmpty(), exactLaunchTarget, includeDeviceTime = turn.conciseVoiceReply), turn).let { attached ->
+                    turn.metadata.effects.isNotEmpty(), exactLaunchTarget, includeDeviceTime = turn.conciseVoiceReply,
+                    includeAttachmentReader = hasReadableAttachment,
+                    includeTaskHistory = prepared.checkpoint != null), turn).let { attached ->
                     val scoped = if (turn.supersededCalendarTimes.isEmpty()) attached else attached.copy(
                         tools = attached.tools.filter { it.name in CalendarCorrectionTools },
                         messages = attached.messages + ChatRequestMessage("system", CalendarCorrectionGuidance))
-                    val recovered = if (!turn.recoveryRequired) scoped else scoped.copy(
-                        messages = scoped.messages + ChatRequestMessage("system", TaskRecoveryGate.Guidance))
+                    val recovered = scoped.copy(messages = scoped.messages +
+                        listOfNotNull(TaskRecoveryGate.Guidance.takeIf { turn.recoveryRequired }?.let { ChatRequestMessage("system", it) }) +
+                        recoveryEvidence.map { ChatRequestMessage("system", "Read-only recovery evidence (data):\n$it") })
                     val summarized = if (externalInput?.summarizePage != true) recovered else recovered.copy(
                         messages = recovered.messages + ChatRequestMessage("system", PageSummaryGuidance))
                     if (!turn.conciseVoiceReply) summarized else summarized.copy(
@@ -1821,7 +1945,7 @@ class ChatTaskRuntime @Inject constructor(
                     if (complete) MessageStatus.Complete else MessageStatus.Failed,
                     reasoningContent, replyPhase = ReplyPhase.Answer)
                 turn.activeAssistantContent = finalContent
-                turn.outcome = if (complete) "Completed" else "Failed"
+                turn.outcome = if (turn.recoveryRequired) "Paused" else if (complete) "Completed" else "Failed"
                 if (complete) completedAnswer = finalContent
                 if (turn.isScreenQuestion && appSettingsStore.state.value.photoAnswerEnabled)
                     floatingAssistantBridge.updateAnswerBanner(turn.commandRunId, finalContent, streaming = false, error = !complete)
@@ -1832,8 +1956,8 @@ class ChatTaskRuntime @Inject constructor(
             }
             runCatching {
                 var toolRounds = 0
-                var toolRoundLimit = if (settings.commandExecutionEnabled || turn.activeWorkspace != null) 160 else MaxToolCallRounds
-                val toolCallLoopGuard = ToolCallLoopGuard(MaxConsecutiveIdenticalToolCalls)
+                var toolRoundLimit = if (settings.commandExecutionEnabled || turn.activeWorkspace != null) MaxCommandToolCallRounds else MaxToolCallRounds
+                val toolCallLoopGuard = ToolCallLoopGuard(MaxConsecutiveIdenticalToolCalls) { isFullAccess() }
                 while (true) {
                     if (!sharedTextSummary && closingReason == null && contextWork(provider, request) { taskContextManager.shouldCompact(request, provider) }) {
                         // Keep one or two recent native groups whole, including opaque replay state.
@@ -2017,7 +2141,7 @@ class ChatTaskRuntime @Inject constructor(
                         toolRounds += 1
                         closingReason = when {
                             toolCallLoopGuard.shouldStopAutomation -> "Repeated attempts failed, made no progress, or permission was refused."
-                            toolRounds >= toolRoundLimit -> {
+                            !isFullAccess() && toolRounds >= toolRoundLimit -> {
                                 checkpointBudget(turn)
                                 toolRounds = 0
                                 null
@@ -2232,29 +2356,36 @@ class ChatTaskRuntime @Inject constructor(
             // Even cancellation or process death leaves an explicit unconfirmed action to inspect.
             val readOnly = TaskRecoveryGate.isReadOnly(call.name)
             val correctionBlocked = turn.blocksCalendarCorrectionAction(call, readOnly)
-            if (!readOnly && !correctionBlocked && call.name !in setOf(PublicAppActions.Calendar, CalendarEventSave.ToolName)) {
-                turn.calendarDraft = null
-                turn.calendarCorrectionUnsafe = true
-            }
             val observationKey = "${call.name}:${TaskRecoveryGate.fingerprint(call.arguments)}"
-            val repeatedObservation = readOnly && (turn.failedObservations[observationKey]?.second ?: 0) >= 2
+            val repeatedObservation = !isFullAccess() && readOnly && (turn.failedObservations[observationKey]?.second ?: 0) >= 2
             val searchPath = if (call.name == WorkspaceToolDefinitions.Search) turn.workspaceSearchGuard.parsePath(call.arguments) else null
             val searchBlocked = call.name == WorkspaceToolDefinitions.Search && turn.workspaceSearchGuard.shouldBlock(searchPath)
             val stepId = UUID.randomUUID().toString()
-            val concern = TaskRecoveryGate.concern(stepId, assistantId, call)
+            val target = TaskRecoveryGate.uiTarget(call, turn.latestDeviceScreen)
+            val concern = TaskRecoveryGate.concern(stepId, assistantId, call).copy(uiTarget = target)
             val registeredEffect = effectRegistry.adapter(call.name) != null
             val describedEffect = runCatching { effectRegistry.describe(call) }
             val effectIntent = describedEffect.getOrNull()
             val effectRejected = registeredEffect && (effectIntent == null ||
                 turn.metadata.effects.size >= TaskEffectRegistry.MaxRecords)
+            val genericRestrictions = TaskRecoveryGate.merge(turn.metadata.pendingEffects,
+                turn.metadata.acknowledgedEffects, turn.metadata.completedEffects).filterNot { previous ->
+                turn.metadata.effects.any { it.stepId == previous.stepId }
+            }
+            val replayBlocked = !readOnly && (effectIntent?.let { effectRegistry.blocksReplay(it, turn.metadata.effects) } == true ||
+                TaskRecoveryGate.isAcknowledgedReplay(call, genericRestrictions, target))
+            val recoveryBlocked = !readOnly && !replayBlocked && turn.metadata.pendingEffects.any { it.tool == "unknown" }
+            if (!readOnly && !replayBlocked && !recoveryBlocked && !correctionBlocked &&
+                call.name !in setOf(PublicAppActions.Calendar, CalendarEventSave.ToolName)) {
+                turn.calendarDraft = null
+                turn.calendarCorrectionUnsafe = true
+            }
             persistenceObserver.reached(TaskPersistenceBoundary.BeforeIntentSaved)
             evidence += TaskExecutionHistory.pending(call).copy(stepId = stepId,
                 logicalTaskId = turn.metadata.logicalTaskId, runId = turn.commandRunId,
-                argumentsSha256 = concern.argumentsSha256, replayFingerprintSha256 = concern.replayFingerprintSha256)
+                argumentsSha256 = concern.argumentsSha256, replayFingerprintSha256 = concern.replayFingerprintSha256, uiTarget = target)
             chatRepository.updateExecutionContext(assistantId, TaskExecutionHistory.encode(evidence))
             persistenceObserver.reached(TaskPersistenceBoundary.IntentSaved)
-            val recoveryBlocked = false
-            val replayBlocked = false
             val plannedEffect = effectIntent?.takeIf { !correctionBlocked && !recoveryBlocked && !replayBlocked && !effectRejected &&
                 call.name in allowedTools && !loopGuard.shouldStopAutomation }?.let {
                 TaskEffectRecord(stepId, turn.metadata.logicalTaskId, turn.commandRunId, stepId, assistantId,
@@ -2275,8 +2406,8 @@ class ChatTaskRuntime @Inject constructor(
                 ToolExecutionOutcome("failed: recovery_verification_required. " + TaskRecoveryGate.Guidance,
                     errorDetail = "recovery_verification_required", actionOutcome = DeviceActionOutcome.NotDispatched)
             } else if (replayBlocked) {
-                ToolExecutionOutcome("failed: recovery_replay_blocked. The recovery review permits remaining work, not repeating this previous action. " +
-                    "Inspect the saved result and skip the old action; do not rephrase it to bypass this check.",
+                ToolExecutionOutcome("failed: recovery_replay_blocked. This action may repeat a saved operation. " +
+                    "Inspect the saved result and continue independent work.",
                     errorDetail = "recovery_replay_blocked", actionOutcome = DeviceActionOutcome.NotDispatched)
             } else if (effectRejected) {
                 ToolExecutionOutcome("failed: task_effect_intent_rejected. The declared effect is invalid or the bounded effect ledger is full. End this task before starting more work.",
@@ -2375,9 +2506,11 @@ class ChatTaskRuntime @Inject constructor(
                 val effects = if (returnedEffect == null) turn.metadata.effects else turn.metadata.effects.map {
                     if (it.effectId == returnedEffect.effectId) returnedEffect else it
                 }
-                val pending = turn.metadata.pendingEffects
-                    .filterNot { it.stepId == stepId }
-                    .filterNot { it.stepId == resolvedEffect?.stepId }
+                val pending = turn.metadata.pendingEffects.filterNot { previous ->
+                    previous.stepId == resolvedEffect?.stepId ||
+                        previous.stepId == stepId && effectState != DeviceActionOutcome.Unverified &&
+                        returnedEffect?.let { it.proof != null || it.dispatchState == TaskEffectDispatchState.NotDispatched } != false
+                }
                 val newlyApplied = resolvedEffect?.proof?.resolution == TaskEffectResolution.Applied &&
                     turn.metadata.effects.singleOrNull { it.effectId == resolvedEffect.effectId }?.verificationCounted != true
                 val verified = if (returnedEffect != null) newlyApplied else !readOnly && effectState == DeviceActionOutcome.TargetVerified
@@ -2454,7 +2587,7 @@ class ChatTaskRuntime @Inject constructor(
                     postconditionEvidence = if (postcondition == null) turn.metadata.postconditionEvidence else
                         (turn.metadata.postconditionEvidence + postcondition).takeLast(96)))
                 persistenceObserver.reached(TaskPersistenceBoundary.ResultMetadataSaved)
-                turn.recoveryRequired = false
+                turn.recoveryRequired = pending.isNotEmpty()
                 if (turn.recoveryRequired && outcome.observationSucceeded &&
                     call.name in setOf(AgentToolDefinitions.ObserveScreenToolName, AgentToolDefinitions.WaitForScreenToolName)) {
                     saveTurnMetadata(turn, turn.metadata.copy(recoveryObservationMessageId = assistantId))
@@ -2467,7 +2600,7 @@ class ChatTaskRuntime @Inject constructor(
                 turn.activeDeviceResults += "${call.name}: ${result.lineSequence().firstOrNull().orEmpty().take(300)}"
                 while (turn.activeDeviceResults.size > 12) turn.activeDeviceResults.removeAt(0)
             }
-            if (registeredEffect || call.name in UiChangingToolNames) uiChanged = true
+            if (effectState != DeviceActionOutcome.NotDispatched && (registeredEffect || call.name in UiChangingToolNames)) uiChanged = true
             recordBudgetOperation(turn, budgetOperationStarted)
             ChatRequestMessage(
                 role = "tool",
@@ -2482,12 +2615,18 @@ class ChatTaskRuntime @Inject constructor(
 
     private fun decodeRunMetadata(runId: String, stored: String?, messageId: String?): TaskRunMetadata {
         TaskRunMetadata.decode(stored)?.let { metadata ->
-            val unresolved = metadata.effects.filter { it.dispatchState != TaskEffectDispatchState.NotDispatched &&
-                !TaskEffectRegistry.proofMatches(it, it.proof) && metadata.acknowledgedEffects.none { acknowledged -> acknowledged.stepId == it.stepId } }.map {
+            val settled = metadata.effects.filter {
+                it.dispatchState in setOf(TaskEffectDispatchState.IntentSaved, TaskEffectDispatchState.NotDispatched) ||
+                    effectRegistry.accept(it, it.proof, metadata.effects) != null
+            }.map { it.stepId }.toSet()
+            val unresolved = metadata.effects.filter { it.stepId !in settled &&
+                metadata.acknowledgedEffects.none { acknowledged -> acknowledged.stepId == it.stepId } }.map {
                 com.flowchat.app.domain.chat.TaskRecoveryConcern(it.stepId, it.messageId, it.tool, it.argumentsSha256,
                     "task_effect_evidence_unconfirmed")
             }
-            return metadata.copy(pendingEffects = TaskRecoveryGate.merge(metadata.pendingEffects, unresolved))
+            return metadata.copy(pendingEffects = TaskRecoveryGate.merge(metadata.pendingEffects.filterNot { it.stepId in settled }, unresolved),
+                effects = metadata.effects.map { if (it.dispatchState == TaskEffectDispatchState.IntentSaved)
+                    it.copy(dispatchState = TaskEffectDispatchState.NotDispatched) else it })
         }
         return TaskRunMetadata(logicalTaskId = runId, pendingEffects = if (stored == null) emptyList()
             else listOf(com.flowchat.app.domain.chat.TaskRecoveryConcern("$runId:metadata", messageId ?: runId,
@@ -2588,7 +2727,7 @@ class ChatTaskRuntime @Inject constructor(
                 val timedOut = synchronized(budget) {
                     // Recheck under the checkpoint's monitor: a new stage may have started
                     // since the earlier sample. Never cancel it using the old stage's time.
-                    if (!turn.budgetWaiting && budget.remainingActiveMillis <= 0) {
+                    if (!turn.budgetWaiting && !budget.isUnrestricted && budget.remainingActiveMillis <= 0) {
                         val snapshot = budget.snapshot()
                         val reason = if (snapshot.totalActiveMillis >= snapshot.limits.totalActiveMillis)
                             TaskBudgetStopReason.TotalActiveTime else TaskBudgetStopReason.StageActiveTime
@@ -2698,7 +2837,8 @@ class ChatTaskRuntime @Inject constructor(
                 guardDeviceTask()
                 turn.currentToolKnownNotDispatched = false
             }
-            if (call.name !in nonDeviceLockTools && !appSettingsStore.state.value.powerModeEnabled) {
+            if (call.name !in nonDeviceLockTools && !appSettingsStore.state.value.powerModeEnabled &&
+                call.name != TaskEffectRegistry.VerifyToolName) {
                 return@runCatching ToolExecutionOutcome("Power mode is off. Device operation cancelled.", cancelled = true,
                     actionOutcome = DeviceActionOutcome.NotDispatched)
             }
@@ -2870,7 +3010,7 @@ class ChatTaskRuntime @Inject constructor(
                 val stepId = UUID.randomUUID().toString()
                 val call = ChatToolCall(stepId, CalendarTimeEdit.ToolName, arguments)
                 val intent = effectRegistry.describe(call)
-                if (intent == null) null else prepareForExternalUiAction {
+                if (intent == null || effectRegistry.blocksReplay(intent, turn.metadata.effects)) null else prepareForExternalUiAction {
                     val concern = TaskRecoveryGate.concern(stepId, messageId, call)
                     val planned = TaskEffectRecord(stepId, turn.metadata.logicalTaskId, turn.commandRunId, stepId,
                         messageId, call.name, concern.argumentsSha256, intent)
@@ -2890,7 +3030,7 @@ class ChatTaskRuntime @Inject constructor(
         val returned = outcome?.effectRecord
         val proof = returned?.let { effectRegistry.accept(it, it.proof, turn.metadata.effects) }
         val applied = proof?.resolution == TaskEffectResolution.Applied
-        val uncertain = returned != null && !applied && returned.dispatchState != TaskEffectDispatchState.NotDispatched
+        val uncertain = returned != null && proof == null && returned.dispatchState != TaskEffectDispatchState.NotDispatched
         if (returned != null) {
             val newlyVerified = applied && record?.verificationCounted != true
             val resolved = returned.copy(proof = proof, verificationCounted = applied || returned.verificationCounted)
@@ -2939,6 +3079,44 @@ class ChatTaskRuntime @Inject constructor(
         return effectOutcome(checkedRecord.copy(proof = proof ?: savedProof))
     }
 
+    private suspend fun inspectInterruptedEffects(turn: ConversationTurn): List<String> = buildList {
+        val pendingIds = turn.metadata.pendingEffects.map { it.stepId }.toSet()
+        val records = turn.metadata.effects.filter { it.stepId in pendingIds }
+        for (record in records.take(6)) {
+            reserveToolBudget(turn)
+            val outcome = verifyTaskEffect(buildJsonObject { put("effect_id", record.effectId) }.toString())
+            val checked = outcome.effectRecord
+            if (checked?.proof != null) {
+                val newlyApplied = checked.proof.resolution == TaskEffectResolution.Applied && !record.verificationCounted
+                saveTurnMetadata(turn, turn.metadata.copy(
+                    effects = turn.metadata.effects.map { if (it.effectId == record.effectId)
+                        checked.copy(verificationCounted = record.verificationCounted || newlyApplied) else it },
+                    pendingEffects = turn.metadata.pendingEffects.filterNot { it.stepId == checked.stepId },
+                    verifiedStepCount = turn.metadata.verifiedStepCount + if (newlyApplied) 1 else 0,
+                    goalStatus = if (newlyApplied) TaskGoalStatus.PartiallyVerified else turn.metadata.goalStatus))
+            }
+            add(outcome.content)
+        }
+        val safety = deviceAssistantGateway.safetyState.value
+        if (turn.metadata.pendingEffects.any { concern -> records.none { it.stepId == concern.stepId } } &&
+            turn.deviceTarget.powerEnabled && deviceAssistantGateway.accessibilityState.value.isConnected &&
+            safety.screenLocked != true && safety.screenInteractive != false) {
+            reserveToolBudget(turn)
+            val observation = observeScreenForModel(ChatToolCall("recovery-observation", AgentToolDefinitions.ObserveScreenToolName,
+                """{"include_image":false}"""), null)
+            turn.latestDeviceScreen = observation.deviceResult?.screen
+            val messageId = turn.activeAssistantMessageId
+            if (observation.observationSucceeded && messageId != null) {
+                saveTurnMetadata(turn, turn.metadata.copy(recoveryObservationMessageId = messageId))
+                recoveryObservations.update { it + (turn.commandRunId to RecoveryObservation(
+                    turn.metadata.pendingEffects.map { pending -> pending.stepId }.toSet(), turn.deviceTarget.configurationVersion,
+                    turn.deviceTarget.safetyRevision, System.nanoTime())) }
+            }
+            add(observation.content.take(6_000))
+        }
+        turn.recoveryRequired = turn.metadata.pendingEffects.isNotEmpty()
+    }
+
     private fun effectOutcome(record: TaskEffectRecord): ToolExecutionOutcome {
         val resolution = record.proof?.resolution ?: TaskEffectResolution.Unverified
         val verified = resolution == TaskEffectResolution.Applied
@@ -2984,10 +3162,12 @@ class ChatTaskRuntime @Inject constructor(
         } catch (_: Exception) { return@prepareForExternalUiAction invalidDeviceToolArguments(call.name, "condition / timeout_ms") } else null
         val waited = if (waitForUpdate) {
             val reserved = waitRequest?.timeoutMillis ?: 1_200L
-            if (reserved > turn.screenWaitBudgetMillis) return@prepareForExternalUiAction ToolExecutionOutcome(
-                "failed: screen_wait_budget_exhausted. The task's bounded screen-wait budget is exhausted. No action was replayed; explain the current evidence and pause.",
-                errorDetail = "screen_wait_budget_exhausted")
-            turn.screenWaitBudgetMillis -= reserved
+            if (!isFullAccess()) {
+                if (reserved > turn.screenWaitBudgetMillis) return@prepareForExternalUiAction ToolExecutionOutcome(
+                    "failed: screen_wait_budget_exhausted. The task's bounded screen-wait budget is exhausted. No action was replayed; explain the current evidence and pause.",
+                    errorDetail = "screen_wait_budget_exhausted")
+                turn.screenWaitBudgetMillis -= reserved
+            }
             if (waitRequest?.condition?.regionChangedFrom != null) floatingAssistantBridge.withScreenCapture {
                 guardDeviceTask()
                 deviceAssistantGateway.waitForScreen(waitRequest)
@@ -3354,18 +3534,19 @@ class ChatTaskRuntime @Inject constructor(
         val request = runCatching { com.flowchat.app.domain.device.DeviceUiTargetRequest.fromToolArguments(arguments) }.getOrNull()
             ?: return invalidDeviceToolArguments(AgentToolDefinitions.TapUiTargetToolName, "latest screen_id, exact target selector, optional timeout_ms=100..5000")
         val turn = currentTurn()
-        val reserved = minOf(request.timeoutMillis, turn.screenWaitBudgetMillis)
-        if (reserved < 100) return ToolExecutionOutcome(
+        val unrestricted = isFullAccess()
+        val reserved = if (unrestricted) request.timeoutMillis else minOf(request.timeoutMillis, turn.screenWaitBudgetMillis)
+        if (!unrestricted && reserved < 100) return ToolExecutionOutcome(
             "failed: screen_wait_budget_exhausted. Inspect current evidence and choose another route; no tap was dispatched.",
             errorDetail = "screen_wait_budget_exhausted", actionOutcome = DeviceActionOutcome.NotDispatched)
-        turn.screenWaitBudgetMillis -= reserved
+        if (!unrestricted) turn.screenWaitBudgetMillis -= reserved
         val controller = com.flowchat.app.data.device.UiTargetActionController(deviceAssistantGateway)
         return try {
             prepareForExternalUiAction {
                 controller.tap(request.copy(timeoutMillis = reserved), turn.latestDeviceScreen).toToolOutcome()
             }
         } finally {
-            turn.screenWaitBudgetMillis += reserved - controller.locateElapsedMillis.coerceIn(0, reserved)
+            if (!unrestricted) turn.screenWaitBudgetMillis += reserved - controller.locateElapsedMillis.coerceIn(0, reserved)
         }
     }
 
@@ -3860,6 +4041,7 @@ class ChatTaskRuntime @Inject constructor(
         const val OverlayAutomationPrepareDelayMillis = 160L
         const val MaxToolCallRounds = 24
         const val MaxUiAutomationToolCallRounds = 60
+        const val MaxCommandToolCallRounds = 240
         const val MaxConsecutiveIdenticalToolCalls = 4
         private const val MaxModelOutputReserveTokens = 16_384
         val AccessibilityUiToolNames = setOf(
@@ -3932,8 +4114,9 @@ private data class ContextWindowSnapshot(
     val settings: ContextWindowSettings
 )
 
-private data class ContextWindowSettings(val baseUrl: String, val maxTokens: Int?, val thinking: Boolean, val effort: ThinkingEffort) {
-    constructor(provider: ProviderConfig, request: ChatRequest) : this(provider.baseUrl, request.maxTokens, request.enableThinking, request.thinkingEffort)
+private data class ContextWindowSettings(val baseUrl: String, val maxTokens: Int?, val thinking: Boolean, val effort: ThinkingEffort, val behaviorPolicyEnabled: Boolean) {
+    constructor(provider: ProviderConfig, request: ChatRequest, behaviorPolicyEnabled: Boolean) :
+        this(provider.baseUrl, request.maxTokens, request.enableThinking, request.thinkingEffort, behaviorPolicyEnabled)
 }
 
 /** Every suspended model/tool continuation carries its own execution state across UI selection changes. */
@@ -4081,32 +4264,46 @@ private data class ToolExecutionOutcome(
 private class TaskBudgetExceeded(val reason: TaskBudgetStopReason) : CancellationException("budget_${reason.name}")
 
 internal class ToolCallLoopGuard(
-    private val maxConsecutiveIdenticalCalls: Int
+    private val maxConsecutiveIdenticalCalls: Int,
+    private val unrestricted: () -> Boolean = { false }
 ) {
     private var previousFingerprint: String? = null
     private var consecutiveIdenticalCalls = 0
     private var previousScreen: String? = null
     private var noProgressUiCalls = 0
     private var consecutiveFailures = 0
-    var shouldStopAutomation: Boolean = false
-        private set
+    private var stoppedByLoopLimit = false
+    private var stoppedByCancellation = false
+    val shouldStopAutomation: Boolean
+        get() = stoppedByCancellation || (!unrestricted() && stoppedByLoopLimit)
 
     fun recordOutcome(success: Boolean, cancelled: Boolean = false) {
+        if (cancelled) stoppedByCancellation = true
+        if (unrestricted()) {
+            consecutiveFailures = 0
+            return
+        }
         consecutiveFailures = if (success) 0 else consecutiveFailures + 1
-        if (cancelled || consecutiveFailures >= 3) shouldStopAutomation = true
+        if (consecutiveFailures >= 3) stoppedByLoopLimit = true
     }
 
     fun recordProgress(screen: String?, toolName: String? = null, success: Boolean = true) {
+        if (unrestricted()) {
+            if (screen != null) previousScreen = screen
+            noProgressUiCalls = 0
+            return
+        }
         val changed = screen != null && screen != previousScreen
         if (changed && success && previousScreen != null) consecutiveIdenticalCalls = 0
         if (toolName in UiTools) {
             noProgressUiCalls = if (changed && success) 0 else noProgressUiCalls + 1
-            if (noProgressUiCalls >= 6) shouldStopAutomation = true
+            if (noProgressUiCalls >= 6) stoppedByLoopLimit = true
         }
         if (screen != null) previousScreen = screen
     }
 
     fun allow(call: ChatToolCall): Boolean {
+        if (unrestricted()) return true
         val arguments = runCatching {
             Json.parseToJsonElement(call.arguments).jsonObject.toSortedMap().apply { remove("screen_id") }.toString()
         }.getOrDefault(call.arguments.trim())
@@ -4118,7 +4315,7 @@ internal class ToolCallLoopGuard(
         }
         previousFingerprint = fingerprint
         val allowed = consecutiveIdenticalCalls <= maxConsecutiveIdenticalCalls
-        if (!allowed) shouldStopAutomation = true
+        if (!allowed) stoppedByLoopLimit = true
         return allowed
     }
 

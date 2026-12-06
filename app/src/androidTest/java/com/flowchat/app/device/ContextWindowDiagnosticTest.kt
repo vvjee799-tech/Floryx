@@ -130,6 +130,12 @@ class ContextWindowDiagnosticTest {
             enableThinking = false))
         val usage = mutableStateOf(ContextWindowUsage(usedTokens = 25_600, totalTokens = 32_000))
         var thinkingChanges = 0
+        fun awaitPopupDismissal() {
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("context_window_popup").fetchSemanticsNodes().isEmpty() }
+            // The indicator ignores a second open for 250 ms after a dismissal.
+            val canReopenAt = SystemClock.uptimeMillis() + 260L
+            compose.waitUntil(5_000) { SystemClock.uptimeMillis() >= canReopenAt }
+        }
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             scenario.onActivity { activity -> activity.setContent {
                 val density = LocalDensity.current.density
@@ -142,7 +148,8 @@ class ContextWindowDiagnosticTest {
                                     { input.value = it }, {}, {}, { enabled ->
                                         thinkingChanges++
                                         conversation.value = conversation.value.copy(enableThinking = enabled)
-                                    }, {}, {}, {}, { _, _ -> }, contextWindow = usage.value, imeVisibleOverride = true)
+                                    }, {}, onPickAttachment = {}, onClearAttachment = {}, onSelectModel = { _, _ -> },
+                                    contextWindow = usage.value, imeVisibleOverride = true)
                             }
                         }
                     }
@@ -174,7 +181,7 @@ class ContextWindowDiagnosticTest {
                         instrumentation.sendPointerSync(it); it.recycle()
                     }
                 }
-                compose.waitUntil(5_000) { compose.onAllNodesWithTag("context_window_popup").fetchSemanticsNodes().isEmpty() }
+                awaitPopupDismissal()
             }
             compose.onNodeWithTag("context_window_indicator").performClick()
             compose.onNodeWithTag("context_window_popup").assertIsDisplayed()
@@ -182,7 +189,7 @@ class ContextWindowDiagnosticTest {
             compose.waitUntil(5_000) { compose.onAllNodesWithTag("context_window_popup").fetchSemanticsNodes().isEmpty() }
             compose.runOnIdle { narrow.value = true; fontScale.value = 1.3f }
             compose.onNodeWithTag("context_window_indicator").assertIsDisplayed()
-            compose.onNodeWithTag("thinking-toggle").assertIsDisplayed()
+            compose.onNodeWithTag("model-switch").assertIsDisplayed()
             compose.onNodeWithContentDescription(context.getString(R.string.send)).assertIsDisplayed()
             screenshot("narrow.png")
             compose.onNodeWithTag("context_window_indicator").performClick()
@@ -190,10 +197,12 @@ class ContextWindowDiagnosticTest {
             compose.onNodeWithText("80%", substring = true).assertExists()
             screenshot("narrow-popup.png")
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
-            compose.waitUntil(5_000) { compose.onAllNodesWithTag("context_window_popup").fetchSemanticsNodes().isEmpty() }
-            compose.onNodeWithTag("thinking-toggle").performClick()
+            awaitPopupDismissal()
+            compose.onNodeWithTag("model-switch").performClick()
+            compose.onNodeWithTag("thinking-toggle").assertIsDisplayed().performClick()
             assertEquals(1, thinkingChanges)
             assertTrue(conversation.value.enableThinking)
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             compose.onNodeWithTag("context_window_indicator").assertIsDisplayed()
         }
     }

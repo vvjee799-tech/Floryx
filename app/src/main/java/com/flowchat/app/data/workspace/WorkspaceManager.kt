@@ -3,6 +3,7 @@ package com.flowchat.app.data.workspace
 import android.content.Context
 import android.net.Uri
 import com.flowchat.app.domain.model.ChatToolCall
+import com.flowchat.app.domain.repository.WorkspaceOutputsChanged
 import com.flowchat.app.domain.workspace.*
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -56,6 +57,35 @@ class WorkspaceManager @Inject constructor(@ApplicationContext context: Context)
         WorkspaceBatch(saved, errors)
     }
     suspend fun retry(owner: String, localPath: String): WorkspaceSave = io { engine.publishPending(owner, localPath) }
+
+    suspend fun unsavedOutputs(owner: String, location: WorkspaceLocation? = null): List<WorkspacePending> = mutex.withLock {
+        withContext(Dispatchers.IO) { engine.unsavedOutputs(owner, location) }
+    }
+
+    suspend fun saveOutput(owner: String, output: WorkspacePending): WorkspaceSave = io { engine.saveOutput(owner, output) }
+
+    suspend fun deleteConversation(owner: String, location: WorkspaceLocation?, reviewedOutputs: Set<String>,
+        deleteRows: suspend () -> Unit) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val current = engine.unsavedOutputs(owner, location).map { it.localPath }.toSet()
+            if (!reviewedOutputs.containsAll(current)) throw WorkspaceOutputsChanged()
+            engine.markOwnerForDeletion(owner)
+            deleteRows()
+            try { engine.finishOwnerDeletion(owner, conversationExists = false) }
+            catch (error: java.io.IOException) { android.util.Log.w("Workspace", "Workspace cleanup will retry on startup", error) }
+            epoch.value++
+        }
+    }
+
+    suspend fun recoverConversationDeletions(exists: suspend (String) -> Boolean) = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            for (owner in engine.ownersMarkedForDeletion()) {
+                val present = exists(owner)
+                try { engine.finishOwnerDeletion(owner, conversationExists = present) }
+                catch (error: java.io.IOException) { android.util.Log.w("Workspace", "Workspace cleanup could not finish", error) }
+            }
+        }
+    }
 
     suspend fun execute(call: ChatToolCall, owner: String, location: WorkspaceLocation): String {
         return executeObserved(call, owner, location).content

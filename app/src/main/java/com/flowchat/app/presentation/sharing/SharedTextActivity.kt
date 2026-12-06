@@ -3,14 +3,20 @@ package com.flowchat.app.presentation.sharing
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.text.Spanned
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
@@ -26,8 +32,16 @@ import com.flowchat.app.R
 import com.flowchat.app.domain.sharing.SharedTextStageResult
 import com.flowchat.app.locale.AppLocale
 import com.flowchat.app.presentation.chat.titleResource
+import com.flowchat.app.presentation.common.dimTextOnPress
+import com.flowchat.app.presentation.common.roundedActionRipple
+import com.flowchat.app.presentation.common.roundedActionShape
+import com.flowchat.app.presentation.common.setActionBackground
 import dagger.hilt.android.AndroidEntryPoint
+import java.lang.ref.WeakReference
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
+
+private val shareActionAccent = 0xFF2D604F.toInt()
 
 /** External shares open a preview. Only the visible summary action submits from here. */
 @AndroidEntryPoint
@@ -65,6 +79,7 @@ class SharedTextActivity : ComponentActivity() {
             id = R.id.share_summary_action
             setText(R.string.share_summary_action)
             isAllCaps = false
+            styleShareAction(primary = true)
             filterTouchesWhenObscured = true
             visibility = View.GONE
             setOnClickListener {
@@ -89,6 +104,7 @@ class SharedTextActivity : ComponentActivity() {
         val error = label(R.string.share_text_invalid).apply { id = R.id.share_text_error; visibility = View.GONE }
         val add = Button(this).apply {
             id = R.id.share_text_add; setText(R.string.share_text_add)
+            styleShareAction(primary = true)
             setOnClickListener {
                 if (isLocked()) { finish(); return@setOnClickListener }
                 model.add {
@@ -101,6 +117,7 @@ class SharedTextActivity : ComponentActivity() {
         val stop = Button(this).apply {
             id = R.id.share_summary_stop
             setText(R.string.stop)
+            styleShareAction()
             visibility = View.GONE
             setOnClickListener { model.stopSummary() }
         }
@@ -108,6 +125,7 @@ class SharedTextActivity : ComponentActivity() {
         val openChat = Button(this).apply {
             id = R.id.share_summary_open_chat
             setText(R.string.assistant_full_chat)
+            styleShareAction()
             visibility = View.GONE
             setOnClickListener {
                 model.selectSummaryChat()
@@ -118,6 +136,7 @@ class SharedTextActivity : ComponentActivity() {
         root.addView(openChat, LinearLayout.LayoutParams(-1, -2))
         val cancel = Button(this).apply {
             id = R.id.share_text_cancel; setText(R.string.cancel); setOnClickListener { finish() }
+            styleShareAction()
         }
         root.addView(cancel, LinearLayout.LayoutParams(-1, -2))
         choices.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -174,7 +193,7 @@ class SharedTextActivity : ComponentActivity() {
                         ?: getString(R.string.share_text_source_unknown)
                     if (renderedChoices != state.choices || choices.adapter == null) {
                         renderedChoices = state.choices
-                        choices.adapter = ArrayAdapter(this@SharedTextActivity, android.R.layout.simple_spinner_dropdown_item,
+                        choices.adapter = DestinationAdapter(this@SharedTextActivity,
                             listOf(getString(R.string.share_text_choose)) + renderedChoices.map {
                                 "${it.title} · ${it.destination.provider.displayName} · ${it.destination.modelName}"
                             })
@@ -204,4 +223,46 @@ class SharedTextActivity : ComponentActivity() {
 
     private fun isLocked() = getSystemService(KeyguardManager::class.java).isKeyguardLocked
     override fun onResume() { super.onResume(); if (isLocked()) finish() }
+}
+
+private fun Button.styleShareAction(primary: Boolean = false) {
+    stateListAnimator = null
+    elevation = 0f
+    translationZ = 0f
+    backgroundTintList = null
+    if (primary) {
+        val disabled = intArrayOf(-android.R.attr.state_enabled)
+        val fill = StateListDrawable().apply {
+            addState(disabled, context.roundedActionShape(0xFFE5E3D9.toInt()))
+            addState(intArrayOf(), context.roundedActionShape(shareActionAccent))
+        }
+        val inset = (4f * resources.displayMetrics.density).roundToInt()
+        setActionBackground(InsetDrawable(context.roundedActionRipple(Color.WHITE, fill), 0, inset, 0, inset))
+        setTextColor(ColorStateList(arrayOf(disabled, intArrayOf()), intArrayOf(0xFF716D62.toInt(), Color.WHITE)))
+    } else {
+        setActionBackground(context.roundedActionRipple(shareActionAccent, showPress = false))
+        dimTextOnPress()
+    }
+}
+
+private class DestinationAdapter(context: Context, labels: List<String>) :
+    ArrayAdapter<String>(context, android.R.layout.simple_spinner_dropdown_item, labels) {
+    private var styledPopup: WeakReference<ListView>? = null
+
+    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+        val label = super.getView(position, convertView, parent) as TextView
+        if (!label.isDuplicateParentStateEnabled) {
+            label.isDuplicateParentStateEnabled = true
+            label.dimTextOnPress()
+        }
+        return label
+    }
+
+    override fun getDropDownView(position: Int, convertView: View?, parent: ViewGroup): View {
+        if (parent is ListView && styledPopup?.get() !== parent) {
+            parent.setSelector(parent.context.roundedActionRipple(shareActionAccent))
+            styledPopup = WeakReference(parent)
+        }
+        return super.getDropDownView(position, convertView, parent)
+    }
 }

@@ -2,6 +2,41 @@
 
 本项目遵循[语义化版本规范](https://semver.org/lang/zh-CN/)。
 
+## [1.1.0] - 2026-12-07
+
+围绕「花息」品牌视觉统一思考与交互动效，重塑正圆与边缘自动吸附/闲置内嵌悬浮球交互；大幅压低新会话初始上下文占用，新增按需行为规范开关与「完全权限」无限制执行模式，并强化工作区写入保护、系统备份隐私边界、任务恢复守卫与语音桥接体验。
+
+### 新增与优化 (Added & Improved)
+
+- **花息（Bloom）思考与交互动效体系**
+  - 新增共享 Compose 动效组件 [BloomMotion.kt](app/src/main/java/com/flowchat/app/presentation/common/BloomMotion.kt)，复用开屏同源六瓣花贝塞尔轮廓与深浅两套纸墨色板：等待首字时呈错峰六瓣呼吸，深度思考与工具执行时缓慢旋转呼吸，思考完成后轻柔收束为静谧鼠尾草绿花蕊并停止后台动画。
+  - 工具执行状态支持完成绿芯弹勾、失败轻微横颤警示与取消中性空心环；流式生成期间底部停止键外缘附带极细暖陶土呼吸环。
+  - 思考过程、工具详情与处理活动面板接入 `AnimatedVisibility` 平滑展开/收起与箭头旋转过渡，并在推理正文左侧绘制细引文线；助手消息复制后平滑切换为鼠尾草绿对勾并展开「已复制」轻提示。
+- **正圆「`f`」流光悬浮球与边缘自动吸附、闲置月牙耳片**
+  - 移除原有竖向胶囊与椭圆形指示长标，升级为 `44dp` 正圆悬浮球；运行/截屏中由外圈暖陶土—暖杏色环形流光旋转呼吸，居中斜体「`f`」保持静止并随任务状态散发柔和光晕（待命绿、运行陶土、完成绿晕收敛、异常暖红）。
+  - 支持自由二维拖动，松手自动平滑吸附至较近的屏幕左/右边缘并保留 `8dp` 呼吸间距，持久化停靠侧与高度并在横竖屏切换时保持对齐。
+  - 闲置 `3 秒` 后自动平滑变形并贴边内嵌为 `24dp × 48dp` 外平内圆月牙耳片（同步裁窄悬浮窗宽度以防误挡邻近点击），轻点耳片先滑出唤醒为完整正圆、再点展开面板，拖出或任务进入运行/异常状态时自动滑出恢复。
+- **全应用克制轻量按压反馈**
+  - 引入 [NativePressFeedback.kt](app/src/main/java/com/flowchat/app/presentation/common/NativePressFeedback.kt) 并统一聊天、设置、服务商、跨应用分享页与系统助手面板的 `pressFade` / `roundedPress` 轻量按压手感。
+- **新会话初始上下文大幅瘦身与按需能力控制**
+  - 去重并精简系统提示词（`ReplyPolicy`、`NaturalToolUseInstruction`）与设备、终端、工作区工具定义及 Schema 描述，在保留完整安全守卫与参数约束的前提下，将全量能力开启场景的新会话估算基线由约 22.0k 降至约 12.4k。
+  - 改为按条件挂载空会话暂不需要的工具：`read_attachment` 仅在存在文本附件时挂载，`read_task_history` 仅在存在检查点时挂载，`task_effect_save_calendar_event` 与 `verify_task_effect` 仅在满足对应条件时挂载。
+  - 在设置页新增 **「行为规范约束」** 开关（默认关闭），用户可按需控制是否向会话注入内置 `ReplyPolicy.instructions` 行为纪律约束，并上调非 DeepSeek 模型的默认上下文窗口预算至 `softTokens = 48_000 / hardTokens = 64_000 / batchTokens = 32_000`。
+- **「完全权限」模式解除运行期步数与停滞限制**
+  - 保留「请求审批」下原有安全与防失控守卫，在聊天选项切换至 **「完全权限」**（`ExecutionPermissionMode.FullAccess`）后解除任务工具/模型调用次数、执行时长、累计 Token 预算、阶段上限、连续无进展停滞保护、只读观测重复失败拦截及 30 秒屏幕等待预算限制（同时保留密码/支付/`FLAG_SECURE` 敏感屏拦截与随时手动停止）。
+
+### 修复与强化 (Fixed & Hardened)
+
+- **SAF 手机工作区防重复写入与删除保护**
+  - [WorkspaceEngine](app/src/main/java/com/flowchat/app/data/workspace/WorkspaceEngine.kt) 在写入 SAF 文件夹前先持久化目标路径与 `stagingId`，避免异常中断重试时生成额外重复副本；修改已有文件保留原件写副本，删除会话前校验未保存成果并支持先保存再删除。
+- **修复命令与工作区模式默认预算过低及上下文前置问题**
+  - 修复未注入初始行为规范且未设置自定义系统提示词时，`WorkspaceToolDefinitions.withContext` 未能正确前置工作区上下文的问题；将 `TaskExecutionBudgetLimits.commandCompatible()` 默认预算从 `160 次 / 30 分钟` 提升至与通用默认一致的 `240 次 / 60 分钟`。
+- **系统云备份与设备直连迁移隐私收紧**
+  - 更新备份规则，系统云备份仅包含语言与外观设置（`app_appearance.xml`、`flowchat_settings.xml`）；Android 9+ 设备直连换机可迁移会话与工作区数据，同时严格排除 API 密钥与摘要记忆。
+- **任务恢复守卫与语音模型解析统一**
+  - [TaskRecoveryGate](app/src/main/java/com/flowchat/app/domain/chat/TaskRunMetadata.kt) 新增 UI 目标指纹比对，存在未确认旧操作时允许独立无冲突的新目标继续推进；新建会话缺少可用模型时给出明确引导弹窗。
+  - 统一原生语音桥接与主应用的模型回退逻辑（[AssistantConfiguration](app/src/main/java/com/flowchat/app/domain/assistant/AssistantConfiguration.kt)），并在小 V 响应卡片中展示实际使用的模型名称与具体错误原因。
+
 ## [1.0.1] - 2026-11-27
 
 正式为 Release 版本接入受同签名校验保护的「蓝心小 V」原生语音桥接能力，并同步随 Release 提供配对签名桥接模块安装包。

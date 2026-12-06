@@ -27,6 +27,8 @@ import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.lifecycle.setViewTreeViewModelStoreOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.flowchat.app.R
+import com.flowchat.app.presentation.common.FlowIconButton
+import com.flowchat.app.presentation.common.pressFade
 import com.flowchat.app.ui.theme.AppAppearance
 import com.flowchat.app.ui.theme.FlowChatTheme
 
@@ -81,6 +83,7 @@ internal class AnswerBannerWindow(
 @Composable
 internal fun AnswerBanner(value: AnswerBannerState, onOpen: () -> Unit, onDismiss: () -> Unit) {
     val scroll = rememberScrollState()
+    val interactionSource = remember { MutableInteractionSource() }
     LaunchedEffect(value.taskId, value.text, scroll.maxValue) {
         if (value.isStreaming) scroll.scrollTo(scroll.maxValue)
     }
@@ -89,10 +92,11 @@ internal fun AnswerBanner(value: AnswerBannerState, onOpen: () -> Unit, onDismis
             Column(Modifier.weight(1f)) {
                 Text(value.text, style = MaterialTheme.typography.bodyLarge, color = if (value.isError) Color(0xFFFFB4AB) else Color(0xFFE8E4D9),
                     modifier = Modifier.padding(top = 12.dp).heightIn(max = 180.dp).verticalScroll(scroll)
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
-                            onClickLabel = stringResource(R.string.answer_banner_open), onClick = onOpen))
+                        .clickable(interactionSource = interactionSource, indication = null,
+                            onClickLabel = stringResource(R.string.answer_banner_open), onClick = onOpen)
+                        .pressFade(interactionSource))
             }
-            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+            FlowIconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Rounded.Close, stringResource(R.string.answer_banner_close), tint = Color(0xFFB5AF9F), modifier = Modifier.size(20.dp))
             }
         }

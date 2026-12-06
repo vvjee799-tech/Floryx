@@ -450,6 +450,27 @@ class ChatRequestFactoryTest {
         assertTrue(request.messages.none { it.content.orEmpty().contains("<thinking-format>") })
     }
 
+    @Test fun omitsBehaviorPolicyWhenDisabledWhileKeepingUserSystemPrompt() {
+        val blankPromptRequest = ChatRequestFactory.create(
+            Conversation(id = "c", providerId = "p", modelName = "test"),
+            listOf(Message(conversationId = "c", role = MessageRole.User, content = "你好")),
+            includeBehaviorPolicy = false
+        )
+        assertEquals(listOf("user"), blankPromptRequest.messages.map { it.role })
+        assertTrue(blankPromptRequest.messages.none { it.content.orEmpty().contains("# Floryx response behavior") })
+
+        val customPromptRequest = ChatRequestFactory.create(
+            Conversation(id = "c", providerId = "p", modelName = "test", systemPrompt = "保持简洁"),
+            listOf(Message(conversationId = "c", role = MessageRole.User, content = "你好")),
+            includeBehaviorPolicy = false
+        )
+        assertEquals(listOf("system", "user"), customPromptRequest.messages.map { it.role })
+        val systemContent = customPromptRequest.messages.first().content.orEmpty()
+        assertTrue(!systemContent.contains("# Floryx response behavior"))
+        assertTrue(systemContent.startsWith("# Floryx conversation instructions"))
+        assertTrue(systemContent.contains("保持简洁"))
+    }
+
     private fun expectedSystemPrompt(prompt: String): String = buildString {
         appendLine("# Floryx conversation instructions")
         appendLine("You are Floryx's assistant in this conversation.")

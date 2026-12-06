@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.flowchat.app.R
 import com.flowchat.app.data.attachment.ImageAttachmentStore
+import com.flowchat.app.presentation.common.FlowIconButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -46,7 +47,7 @@ internal fun ImageAttachmentPreview(name: String, path: String, compact: Boolean
                 modifier = Modifier.widthIn(max = 240.dp).padding(top = 4.dp))
         }
         onRemove?.let { remove ->
-            IconButton(onClick = remove, modifier = Modifier.size(48.dp)) {
+            FlowIconButton(onClick = remove, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Default.Close, stringResource(R.string.remove_attachment), modifier = Modifier.size(18.dp))
             }
         }
@@ -57,7 +58,7 @@ internal fun ImageAttachmentPreview(name: String, path: String, compact: Boolean
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { expanded = false }) {
+                    FlowIconButton(onClick = { expanded = false }) {
                         Icon(Icons.Default.Close, stringResource(R.string.close_image_preview))
                     }
                 }

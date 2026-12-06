@@ -164,7 +164,8 @@ class StitchDesignDiagnosticTest {
                             content = "1. 明确目标\n2. 制定计划\n3. 持续执行", status = MessageStatus.Complete), null, null, false, null)
                     }
                     MessageComposer(input.value, null, false, true, false, listOf(provider), conversation,
-                        { input.value = it }, { sent = input.value }, {}, {}, {}, {}, {}, { _, model -> selected = model },
+                        { input.value = it }, { sent = input.value }, {}, {}, {}, onPickAttachment = {}, onClearAttachment = {},
+                        onSelectModel = { _, model -> selected = model },
                         contextWindow = contextUsage, imeVisibleOverride = imeVisible.value)
                 }
             }

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <include domain="sharedpref" path="app_appearance.xml" />
+    <include domain="sharedpref" path="flowchat_settings.xml" />
+    <include domain="root" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="database" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="sharedpref" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="external" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="device_root" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="device_file" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="device_database" path="." requireFlags="deviceToDeviceTransfer" />
+    <include domain="device_sharedpref" path="." requireFlags="deviceToDeviceTransfer" />
+    <exclude domain="sharedpref" path="api_keys.xml" />
+    <exclude domain="file" path="memory_store.json" />
+</full-backup-content>

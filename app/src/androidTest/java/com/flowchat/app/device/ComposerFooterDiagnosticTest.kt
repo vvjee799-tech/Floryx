@@ -50,7 +50,7 @@ class ComposerFooterDiagnosticTest {
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.BottomCenter) {
                             Box(if (narrow.value) Modifier.width(320.dp) else Modifier.fillMaxWidth()) {
                                 MessageComposer("", null, false, true, false, listOf(provider), conversation,
-                                    {}, {}, {}, {}, {}, {}, {}, { _, _ -> selections++ },
+                                    {}, {}, {}, {}, {}, onPickAttachment = {}, onClearAttachment = {}, onSelectModel = { _, _ -> selections++ },
                                     usageRecords = if (show.value) listOf(UsageRecord("fixture", conversation.id, provider.defaultModel, 0,
                                         inputTokens = 2000, outputTokens = 200, cacheHitTokens = 1200)) else null,
                                     balanceState = BalanceState(BalanceStatus.Ready,

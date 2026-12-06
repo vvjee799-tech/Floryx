@@ -146,6 +146,8 @@ class NativeVoiceProvider : ContentProvider() {
         val reused = prior?.let { tasks.reusableConversation(it.owner) }
         val conversation = reused ?: try {
             tasks.createConversation()
+        } catch (_: VoiceModelUnavailable) {
+            return state(FAILED).apply { putString(STATUS_TEXT, "请打开 Floryx 的设置 → 模型与服务商，启用或选择可用的模型。") }
         } catch (error: Exception) {
             Log.w(LOG_TAG, "create_conversation_failed", error)
             return state(FAILED)

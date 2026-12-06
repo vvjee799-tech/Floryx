@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
-    <exclude domain="sharedpref" path="api_keys.xml" />
-    <exclude domain="file" path="memory_store.json" />
+    <!-- Android 8.0–8.1 cannot distinguish cloud backup from device transfer. -->
+    <include domain="sharedpref" path="app_appearance.xml" />
+    <include domain="sharedpref" path="flowchat_settings.xml" />
 </full-backup-content>

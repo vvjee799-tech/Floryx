@@ -52,26 +52,10 @@ internal suspend fun resolveVoiceTaskTarget(
     conversations: List<Conversation>,
     hasApiKey: suspend (ProviderConfig) -> Boolean
 ): Pair<AssistantModelSelection, ProviderConfig>? {
-    AssistantConfiguration.provider(selected, available)?.let { provider ->
-        return requireNotNull(selected) to provider
-    }
-    // If user explicitly chose a still-existing provider that is currently disabled or invalid, respect that choice.
-    val selectedStillExists = selected != null && available.any { it.id == selected.providerId }
-    if (selectedStillExists) return null
-
-    val recent = conversations.firstOrNull { !it.isArchived }
-    if (recent != null) {
-        val recentChoice = AssistantModelSelection.from(recent)
-        AssistantConfiguration.provider(recentChoice, available)?.let { provider ->
-            return recentChoice to provider
-        }
-    }
-    val validProviders = available.filter {
-        it.isEnabled && ProviderConfigValidator.validate(it).isEmpty()
-    }
-    val fallback = validProviders.firstOrNull { hasApiKey(it) } ?: validProviders.firstOrNull()
-    return fallback?.let { AssistantModelSelection(it.id, it.defaultModel) to it }
+    return AssistantConfiguration.resolve(selected, available, conversations, hasApiKey)
 }
+
+internal class VoiceModelUnavailable : IllegalStateException()
 
 /** Main-process runtime backend wired to the user's configured model, tools and device gateway. */
 internal class RealVoiceTaskRuntime(context: Context) : VoiceTaskBackend {
@@ -148,7 +132,7 @@ internal class RealVoiceTaskRuntime(context: Context) : VoiceTaskBackend {
     override suspend fun createConversation(): Conversation {
         val currentSettings = settings.state.value
         val (chosen, provider) = resolveTarget()
-            ?: error("Assistant model configuration is missing or disabled.")
+            ?: throw VoiceModelUnavailable()
         val conversation = chats.createConversation(provider.id, chosen.modelName)
         chats.updateThinkingSettings(conversation.id, chosen.enableThinking, chosen.thinkingEffort)
         val workspace = resolveWorkspace(currentSettings.defaultWorkspace)
@@ -164,7 +148,7 @@ internal class RealVoiceTaskRuntime(context: Context) : VoiceTaskBackend {
         val (selected, provider) = resolveTarget() ?: return null
         val conversation = chats.getConversation(owner)?.takeUnless { it.isArchived } ?: return null
         if (owner in runtime.activeConversations.value || runtime.isWaitingForUnlock(owner) || runtime.isWaitingForUserConfirmation(owner)) return null
-        if (conversation.providerId != provider.id || conversation.modelName != selected.modelName) return null
+        if (AssistantModelSelection.from(conversation) != selected || conversation.providerId != provider.id) return null
         val workspace = resolveWorkspace(currentSettings.defaultWorkspace)
         if (workspace != null && conversation.workspace != workspace) {
             chats.updateConversationWorkspace(conversation.id, workspace)

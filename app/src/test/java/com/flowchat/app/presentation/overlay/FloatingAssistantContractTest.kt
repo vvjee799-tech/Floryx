@@ -122,9 +122,17 @@ class FloatingAssistantContractTest {
         val bubbleEnd = service.indexOf("internal fun ExpandedAssistantPanel(", bubbleStart)
         val bubble = service.substring(bubbleStart, bubbleEnd)
 
-        assertTrue(bubble.contains("val pulse = if (isStreaming)"))
+        assertTrue(bubble.contains("if (orbState == FloatingOrbState.Streaming)"))
         assertTrue(bubble.contains("rememberInfiniteTransition(label = \"assistant-activity\")"))
-        assertTrue(bubble.contains("else {\n        0.58f\n    }"))
+        assertTrue(bubble.contains("streamingAngle = 0f"))
+        assertTrue(bubble.contains("streamingBreath = 0f"))
+        assertTrue(bubble.contains("Brush.sweepGradient("))
+        assertTrue(bubble.contains("text = \"f\""))
+        assertFalse(bubble.contains("size(width = 4.dp, height = 16.dp)"))
+        assertTrue(service.contains("private const val FloatingOrbDiameterDp = 44"))
+        assertTrue(service.contains("private const val FloatingCapsuleWidthDp = 52"))
+        assertTrue(service.contains("private const val FloatingCapsuleHeightDp = 52"))
+        assertTrue(service.contains("private val FloatingCapsuleShape = CircleShape"))
     }
 }
 
@@ -184,5 +192,56 @@ class FloatingAssistantLayoutTest {
         assertEquals(safeBounds.left + margin, fromBottomLeft.panelX)
         assertTrue(fromBottomLeft.panelY >= safeBounds.top)
         assertTrue(fromBottomLeft.panelY + panelHeight <= safeBounds.bottom)
+    }
+
+    @Test
+    fun snapCapsuleToEdgeSnapsToNearestLeftOrRightEdgeWithBreathingMargin() {
+        val safeBounds = Rect(20, 80, 1080, 2280)
+        val width = 156
+        val height = 156
+        val edgeMargin = 12
+
+        val leftSnap = snapCapsuleToEdge(
+            x = 240,
+            y = 10,
+            width = width,
+            height = height,
+            safeBounds = safeBounds,
+            edgeMarginPx = edgeMargin
+        )
+        assertEquals(FloatingDockEdge.Left, leftSnap.edge)
+        assertEquals(safeBounds.left + edgeMargin, leftSnap.x)
+        assertEquals(safeBounds.top, leftSnap.y)
+
+        val rightSnap = snapCapsuleToEdge(
+            x = 540,
+            y = 2500,
+            width = width,
+            height = height,
+            safeBounds = safeBounds,
+            edgeMarginPx = edgeMargin
+        )
+        assertEquals(FloatingDockEdge.Right, rightSnap.edge)
+        assertEquals(safeBounds.right - width - edgeMargin, rightSnap.x)
+        assertEquals(safeBounds.bottom - height, rightSnap.y)
+    }
+
+    @Test
+    fun flushEdgeXAlignsDockedTabDirectlyAgainstScreenEdges() {
+        val safeBounds = Rect(16, 80, 1064, 2280)
+        val dockedWidth = 72
+        assertEquals(16, flushEdgeX(FloatingDockEdge.Left, dockedWidth, safeBounds))
+        assertEquals(1064 - 72, flushEdgeX(FloatingDockEdge.Right, dockedWidth, safeBounds))
+    }
+
+    @Test
+    fun canAutoDockOrbAllowsIdleAndDoneOnlyWhenCollapsedAndInactive() {
+        assertTrue(canAutoDockOrb(FloatingOrbState.Idle, expanded = false, dragging = false, automationBusy = false))
+        assertTrue(canAutoDockOrb(FloatingOrbState.Done, expanded = false, dragging = false, automationBusy = false))
+        assertFalse(canAutoDockOrb(FloatingOrbState.Streaming, expanded = false, dragging = false, automationBusy = false))
+        assertFalse(canAutoDockOrb(FloatingOrbState.Error, expanded = false, dragging = false, automationBusy = false))
+        assertFalse(canAutoDockOrb(FloatingOrbState.Idle, expanded = true, dragging = false, automationBusy = false))
+        assertFalse(canAutoDockOrb(FloatingOrbState.Idle, expanded = false, dragging = true, automationBusy = false))
+        assertFalse(canAutoDockOrb(FloatingOrbState.Idle, expanded = false, dragging = false, automationBusy = true))
     }
 }

@@ -61,11 +61,18 @@ internal fun MemorySettingsScreen(
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(memory.summary, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f).padding(vertical = 12.dp))
                         Box {
-                            IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.edit_memory), Modifier.size(20.dp)) }
+                            FlowIconButton(onClick = { menu = true }) {
+                                Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.edit_memory), Modifier.size(20.dp))
+                            }
                             DropdownMenu(menu, { menu = false }) {
-                                DropdownMenuItem(text = { Text(stringResource(R.string.edit_memory)) }, onClick = { menu = false; editing = memory })
-                                DropdownMenuItem(text = { Text(stringResource(R.string.delete_memory), color = MaterialTheme.colorScheme.error) },
-                                    onClick = { menu = false; onDelete(memory.id) })
+                                FlowDropdownMenuItem(
+                                    text = { Text(stringResource(R.string.edit_memory)) },
+                                    onClick = { menu = false; editing = memory }
+                                )
+                                FlowDropdownMenuItem(
+                                    text = { Text(stringResource(R.string.delete_memory), color = MaterialTheme.colorScheme.error) },
+                                    onClick = { menu = false; onDelete(memory.id) }
+                                )
                             }
                         }
                     }

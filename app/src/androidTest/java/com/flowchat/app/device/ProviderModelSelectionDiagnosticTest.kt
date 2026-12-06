@@ -98,7 +98,8 @@ class ProviderModelSelectionDiagnosticTest {
                 scenario.onActivity { it.setContent { FlowChatTheme(AppAppearance.Dark) {
                     Box(Modifier.fillMaxSize()) {
                         MessageComposer("", null, false, true, false, listOf(saved), conversation,
-                            {}, {}, {}, {}, {}, {}, {}, { _, model -> selected = model })
+                            {}, {}, {}, {}, {}, onPickAttachment = {}, onClearAttachment = {},
+                            onSelectModel = { _, model -> selected = model }, imeVisibleOverride = true)
                     }
                 } } }
                 compose.onNodeWithTag("model-switch").performClick()

@@ -71,12 +71,11 @@ class ChatScreenContractTest {
         val composerEnd = source.indexOf("private fun ModelSwitchButton(", composerStart)
         val composer = source.substring(composerStart, composerEnd)
 
-        assertTrue(composer.contains("trailingIcon ="))
         assertTrue(composer.contains("Icons.Default.Add"))
         assertTrue(composer.contains("R.string.upload_file"))
         assertTrue(composer.contains("pendingAttachment"))
         assertTrue(composer.contains("onClick = onPickAttachment"))
-        assertTrue(composer.contains("onClick = onClearAttachment"))
+        assertTrue(composer.contains("FlowIconButton(onClick = onClearAttachment"))
     }
 
     @Test
@@ -196,12 +195,15 @@ class ChatScreenContractTest {
     @Test
     fun conversationRowsOpenOnClickAndDeleteOnLongPress() {
         val source = File("src/main/java/com/flowchat/app/presentation/chat/ChatScreen.kt").readText()
+        val history = File("src/main/java/com/flowchat/app/presentation/chat/ConversationHistory.kt").readText()
+        val row = history.substringAfter("private fun HistoryRow(").substringBefore("private fun ConversationActionsSheet(")
 
         assertFalse(source.contains("stringResource(R.string.open)"))
-        assert(source.contains("combinedClickable("))
-        assert(source.contains("onLongClick"))
-        assert(source.contains("AlertDialog("))
-        assert(source.contains("deleteConversation("))
+        assertTrue(row.contains("combinedClickable("))
+        assertTrue(row.contains("onClick = onSelect"))
+        assertTrue(row.contains("onLongClick = onOpenActions"))
+        assertTrue(source.contains("AlertDialog("))
+        assertTrue(source.contains("deleteConversation("))
     }
 
     @Test
@@ -384,23 +386,30 @@ class ChatScreenContractTest {
     }
 
     @Test
-    fun assistantWaitingPlaceholderUsesSequentialJumpingDots() {
+    fun assistantWaitingPlaceholderUsesBloomWaitingFlowerAndBloomMotionPrimitives() {
         val source = File("src/main/java/com/flowchat/app/presentation/chat/ChatScreen.kt").readText()
+        val motionSource = File("src/main/java/com/flowchat/app/presentation/common/BloomMotion.kt").readText()
+        val strings = File("src/main/res/values/strings.xml").readText()
+        val zhStrings = File("src/main/res/values-zh-rCN/strings.xml").readText()
         val jumpingStart = source.indexOf("private fun StreamingJumpingDots(")
         assertTrue(jumpingStart >= 0)
         val composerStart = source.indexOf("@OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)", jumpingStart)
         val jumpingBlock = source.substring(jumpingStart, composerStart)
 
-        assertTrue(jumpingBlock.contains("rememberInfiniteTransition"))
-        assertTrue(jumpingBlock.contains("infiniteRepeatable("))
-        assertTrue(jumpingBlock.contains("tween(durationMillis = 900"))
-        assertTrue(jumpingBlock.contains("phaseOffsets = listOf(0f, 0.18f, 0.36f)"))
-        assertTrue(jumpingBlock.contains("val jumpHeight = dotRadius * 2.2f"))
-        assertTrue(jumpingBlock.contains("val centers = listOf("))
-        assertTrue(jumpingBlock.contains("center.copy(x = center.x - spacing"))
-        assertTrue(jumpingBlock.contains("center.copy(x = center.x + spacing"))
-        assertTrue(jumpingBlock.contains("drawCircle("))
-        assertFalse(jumpingBlock.contains("maxRadius"))
+        assertTrue(jumpingBlock.contains("BloomWaitingFlower("))
+        assertTrue(motionSource.contains("internal fun BloomWaitingFlower("))
+        assertTrue(motionSource.contains("internal fun BloomSpinnerFlower("))
+        assertTrue(motionSource.contains("internal fun BloomSettledMark("))
+        assertTrue(motionSource.contains("internal fun BloomToolStatusIndicator("))
+        assertTrue(motionSource.contains("internal fun BloomSendStreamingRing("))
+        assertTrue(motionSource.contains("BloomPetalCount = 6"))
+        assertTrue(motionSource.contains("rememberInfiniteTransition"))
+        assertTrue(source.contains("BloomSpinnerFlower("))
+        assertTrue(source.contains("BloomSettledMark("))
+        assertTrue(source.contains("BloomToolStatusIndicator("))
+        assertTrue(source.contains("BloomSendStreamingRing("))
+        assertTrue(strings.contains("<string name=\"copied_message\">Copied</string>"))
+        assertTrue(zhStrings.contains("<string name=\"copied_message\">已复制</string>"))
     }
 
     @Test
@@ -533,7 +542,7 @@ class ChatScreenContractTest {
         assertTrue(sheetBlock.contains("onValueChange = { showAvatars = it }"))
         assertTrue(sheetBlock.contains("R.string.show_avatars"))
         assertTrue(sheetBlock.contains("onSave(assistantName, assistantAvatarPath, showAvatars, prompt"))
-        assertTrue(source.contains("MessageList(messages = state.messages, assistantAvatarPath = state.currentConversation?.assistantAvatarPath, userAvatarPath = userAvatarPath, showAvatars = state.currentConversation?.showAvatars == true"))
+        assertTrue(source.replace(Regex("\\s+"), " ").contains("MessageList(messages = state.messages, assistantAvatarPath = state.currentConversation?.assistantAvatarPath, userAvatarPath = userAvatarPath, showAvatars = state.currentConversation?.showAvatars == true"))
         assertTrue(source.contains("internal fun MessageBubble(message: Message, assistantAvatarPath: String?, userAvatarPath: String?, showAvatars: Boolean, reasoning: Message?)"))
         assertTrue(bubbleBlock.contains("if (showAvatars)"))
         assertTrue(bubbleBlock.contains("if (isUser)"))
@@ -619,7 +628,9 @@ class ChatScreenContractTest {
         assertTrue(source.contains("val elapsedSeconds ="))
         assertTrue(source.contains("message.reasoningDurationMillis"))
         assertFalse(source.contains("message.updatedAt - message.createdAt"))
-        assertTrue(source.contains("clickable { expanded = !expanded }"))
+        val reasoningBlock = source.substringAfter("internal fun ReasoningBubble(").substringBefore("private fun formatMessageTime(")
+        assertTrue(reasoningBlock.contains("onClick = { expanded = !expanded }"))
+        assertTrue(reasoningBlock.contains("indication = null"))
         assertTrue(source.contains("text = message.reasoningContent"))
         assertFalse(source.contains("R.string.thinking_block"))
         assertTrue(strings.contains("<string name=\"thinking_in_progress\">Thinking...</string>"))
@@ -660,8 +671,9 @@ class ChatScreenContractTest {
         val bubbleEnd = source.indexOf("private fun StreamingJumpingDots", bubbleStart)
         val bubbleBlock = source.substring(bubbleStart, bubbleEnd)
 
-        assertTrue(bubbleBlock.contains("combinedClickable("))
-        assertTrue(bubbleBlock.contains("onLongClick = {"))
+        assertTrue(bubbleBlock.contains("detectTapGestures(onLongPress = {"))
+        assertTrue(bubbleBlock.contains("onLongClick(label = messageActionsLabel)"))
+        assertFalse(bubbleBlock.contains("onClick = {}"))
         assertTrue(bubbleBlock.contains("showMessageActions = true"))
         assertTrue(bubbleBlock.contains("DropdownMenu("))
         assertTrue(bubbleBlock.contains("DropdownMenuItem("))
@@ -903,6 +915,23 @@ class ChatScreenContractTest {
         assertFalse(composerBlock.contains("animateDpAsState("))
         assertTrue(listSource.contains("listState.requestScrollToItem(currentBottomAnchorIndex)"))
         assertFalse(listSource.contains("withFrameNanos"))
+    }
+
+    @Test
+    fun appSettingsExposesBehaviorPolicyToggleWithTranslations() {
+        val source = File("src/main/java/com/flowchat/app/presentation/chat/ChatScreen.kt").readText()
+        val settings = source.substring(source.indexOf("internal fun AppSettingsScreen("), source.indexOf("internal fun DeviceAssistantScreen("))
+        val strings = File("src/main/res/values/strings.xml").readText()
+        val zhStrings = File("src/main/res/values-zh-rCN/strings.xml").readText()
+
+        assertTrue(settings.contains("R.string.behavior_policy_title"))
+        assertTrue(settings.contains("R.string.behavior_policy_subtitle"))
+        assertTrue(settings.contains("appSettings.behaviorPolicyEnabled"))
+        assertTrue(settings.contains("onBehaviorPolicyChange"))
+        assertTrue(strings.contains("name=\"behavior_policy_title\""))
+        assertTrue(strings.contains("name=\"behavior_policy_subtitle\""))
+        assertTrue(zhStrings.contains("name=\"behavior_policy_title\""))
+        assertTrue(zhStrings.contains("name=\"behavior_policy_subtitle\""))
     }
 }
 

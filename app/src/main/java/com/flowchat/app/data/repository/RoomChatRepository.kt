@@ -5,6 +5,7 @@ import com.flowchat.app.data.db.MessageDao
 import com.flowchat.app.data.db.toDomain
 import com.flowchat.app.data.db.toEntity
 import com.flowchat.app.data.attachment.ImageAttachmentStore
+import com.flowchat.app.data.workspace.WorkspaceManager
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.Message
 import com.flowchat.app.domain.model.MessageRole
@@ -24,13 +25,17 @@ class RoomChatRepository @Inject constructor(
     private val conversationDao: ConversationDao,
     private val messageDao: MessageDao,
     private val imageAttachmentStore: ImageAttachmentStore? = null,
-    private val appSettingsStore: com.flowchat.app.data.preferences.AppSettingsStore? = null
+    private val appSettingsStore: com.flowchat.app.data.preferences.AppSettingsStore? = null,
+    private val workspaceManager: WorkspaceManager? = null
 ) : ChatRepository {
     private val recoveryMutex = Mutex()
     private var recoveryResult: Set<String>? = null
 
     override suspend fun recoverInterruptedTasks(): Set<String> = recoveryMutex.withLock {
-        recoveryResult ?: messageDao.recoverInterruptedTasks(System.currentTimeMillis()).also { recoveryResult = it }
+        recoveryResult ?: run {
+            workspaceManager?.recoverConversationDeletions { getConversation(it) != null }
+            messageDao.recoverInterruptedTasks(System.currentTimeMillis()).also { recoveryResult = it }
+        }
     }
 
     override fun observeConversations(): Flow<List<Conversation>> =
@@ -180,9 +185,12 @@ class RoomChatRepository @Inject constructor(
         updateMessage(id, error, MessageStatus.Failed)
     }
 
-    override suspend fun deleteConversation(id: String) {
+    override suspend fun deleteConversation(id: String) = deleteConversation(id, emptySet())
+
+    override suspend fun deleteConversation(id: String, reviewedOutputs: Set<String>) {
         val paths = messageDao.getMessages(id).mapNotNull { it.attachmentImagePath }
-        conversationDao.delete(id)
+        if (workspaceManager == null) conversationDao.delete(id)
+        else workspaceManager.deleteConversation(id, getConversation(id)?.workspace, reviewedOutputs) { conversationDao.delete(id) }
         paths.forEach { imageAttachmentStore?.discard(it) }
     }
 }

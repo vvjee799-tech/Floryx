@@ -21,6 +21,8 @@ import androidx.core.widget.doAfterTextChanged
 import com.flowchat.app.BuildConfig
 import com.flowchat.app.R
 import com.flowchat.app.presentation.chat.titleResource
+import com.flowchat.app.presentation.common.dimTextOnPress
+import com.flowchat.app.presentation.common.roundedActionRipple
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -56,11 +58,12 @@ internal class AssistantPanelView(
     private val muted = if (dark) 0xFFB5AF9F.toInt() else 0xFF716D62.toInt()
     private val accent = if (dark) 0xFFD8CFAF.toInt() else 0xFF645E4C.toInt()
     private val status = label(13f).apply { id = R.id.assistant_status; setTextColor(muted) }
-    private val configuration = button(R.string.assistant_choose_configuration) {
+    private val configuration = button(R.string.assistant_choose_configuration, textOnly = true) {
         val choices = presenter.state.value.configurationChoices
         if (choices.isEmpty()) onFullChat()
-        else android.app.AlertDialog.Builder(context).setTitle(R.string.assistant_choose_configuration)
-            .setItems(choices.map { it.label }.toTypedArray()) { _, index -> presenter.chooseConfiguration(choices[index]) }.show()
+        else AlertDialog.Builder(context).setTitle(R.string.assistant_choose_configuration)
+            .setItems(choices.map { it.label }.toTypedArray()) { _, index -> presenter.chooseConfiguration(choices[index]) }
+            .show().listView.setSelector(context.roundedActionRipple(accent))
     }.apply { id = R.id.assistant_configuration; gravity = Gravity.START }
     private val output = label(15f).apply { id = R.id.assistant_output; setTextIsSelectable(true) }
     private val outputScroll = ScrollView(context).apply { addView(output) }
@@ -156,7 +159,7 @@ internal class AssistantPanelView(
     private val pagePreview = label(13f).apply { setTextIsSelectable(true) }
     private val pagePreviewScroll = ScrollView(context).apply { addView(pagePreview); visibility = View.GONE }
     private var displayedPage: AssistPageContext? = null
-    private val preview = button(R.string.assistant_page_preview) {
+    private val preview = button(R.string.assistant_page_preview, textOnly = true) {
         pagePreviewScroll.visibility = if (pagePreviewScroll.visibility == View.VISIBLE) View.GONE else View.VISIBLE
     }
     private val pageRow = LinearLayout(context).apply {
@@ -188,8 +191,9 @@ internal class AssistantPanelView(
         if (summaryActionShown) presenter.summarizePage() else presenter.send(onAccepted)
     }.apply {
         id = R.id.assistant_send
-        setTextColor(if (dark) 0xFF383529.toInt() else Color.WHITE)
-        background = rounded(accent, 12f)
+        val foregroundColor = if (dark) 0xFF383529.toInt() else Color.WHITE
+        setTextColor(foregroundColor)
+        background = context.roundedActionRipple(foregroundColor, rounded(accent, 12f))
     }
     private val stop = button(R.string.stop) {
         if (presenter.state.value.running || presenter.state.value.paused) presenter.stop()
@@ -241,7 +245,7 @@ internal class AssistantPanelView(
         panel.addView(downloadVoice)
         panel.addView(LinearLayout(context).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            addView(button(R.string.assistant_full_chat) { onFullChat() }.apply {
+            addView(button(R.string.assistant_full_chat, textOnly = true) { onFullChat() }.apply {
                 id = R.id.assistant_full_chat; gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }, LinearLayout.LayoutParams(0, dp(52), 1f))
             addView(stop); addView(voice); addView(send)
@@ -524,13 +528,18 @@ internal class AssistantPanelView(
 
     private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
     private fun label(size: Float) = TextView(context).apply { setTextColor(ink); textSize = size; setPadding(0, dp(5), 0, dp(5)) }
-    private fun button(text: Int, action: () -> Unit) = Button(context).apply {
+    private fun button(text: Int, textOnly: Boolean = false, action: () -> Unit) = Button(context).apply {
         setText(text); isAllCaps = false; textSize = 14f; minWidth = dp(64); minimumWidth = dp(64); minHeight = dp(48)
         setTextColor(ColorStateList(arrayOf(intArrayOf(android.R.attr.state_enabled), intArrayOf()),
             intArrayOf(accent, (muted and 0x00FFFFFF) or 0x77000000)))
         stateListAnimator = null; elevation = 0f; backgroundTintList = null
-        background = RippleDrawable(ColorStateList.valueOf((accent and 0x00FFFFFF) or 0x22000000),
-            rounded(Color.TRANSPARENT, 12f), rounded(Color.WHITE, 12f))
+        if (textOnly) {
+            dimTextOnPress()
+            background = context.roundedActionRipple(accent, showPress = false)
+        } else {
+            background = RippleDrawable(ColorStateList.valueOf((accent and 0x00FFFFFF) or 0x22000000),
+                rounded(Color.TRANSPARENT, 12f), rounded(Color.WHITE, 12f))
+        }
         setOnClickListener { action() }
     }
     private fun rounded(color: Int, radius: Float) = GradientDrawable().apply {

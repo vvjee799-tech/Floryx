@@ -72,4 +72,27 @@ class ToolCallLoopGuardTest {
         }
         assertFalse(guard.allow(ChatToolCall("5", "tap_ui_element", "{\"index\":1,\"screen_id\":\"5\"}")))
     }
+
+    @Test fun unrestrictedModeBypassesLoopFailureAndStagnationStopsButRespectsCancellation() {
+        var unrestricted = true
+        val guard = ToolCallLoopGuard(4) { unrestricted }
+        repeat(12) { index ->
+            assertTrue(guard.allow(ChatToolCall("$index", "tap_ui_element", "{\"screen_id\":\"$index\",\"index\":1}")))
+            guard.recordProgress("same screen", "tap_ui_element", success = false)
+            guard.recordOutcome(success = false)
+        }
+        assertFalse(guard.shouldStopAutomation)
+
+        unrestricted = false
+        repeat(4) { index ->
+            assertTrue(guard.allow(ChatToolCall("r-$index", "tap_ui_element", "{\"index\":2}")))
+        }
+        assertFalse(guard.allow(ChatToolCall("r-5", "tap_ui_element", "{\"index\":2}")))
+        assertTrue(guard.shouldStopAutomation)
+
+        unrestricted = true
+        assertFalse(guard.shouldStopAutomation)
+        guard.recordOutcome(success = false, cancelled = true)
+        assertTrue(guard.shouldStopAutomation)
+    }
 }

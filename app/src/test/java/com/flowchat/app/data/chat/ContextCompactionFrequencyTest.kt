@@ -61,32 +61,32 @@ class ContextCompactionFrequencyTest {
 
     @Test fun highWatermarkWaitsForMeaningfulGrowthButHardLimitStillApplies() {
         val manager = TaskContextManager(Client(), Repo(emptyMap()))
-        val at26k = requestNear(26_000)
-        assertTrue(ContextBudget.request(at26k) in 25_900..26_100)
-        manager.recordCompaction(at26k)
+        val at50k = requestNear(50_000)
+        assertTrue(ContextBudget.request(at50k) in 49_900..50_100)
+        manager.recordCompaction(at50k)
 
-        assertFalse(manager.shouldCompact(requestNear(27_000)))
-        assertTrue(manager.shouldCompact(requestNear(30_100)))
-        assertThrows(IllegalStateException::class.java) { manager.requireFits(requestNear(32_100), "a") }
+        assertFalse(manager.shouldCompact(requestNear(55_000)))
+        assertTrue(manager.shouldCompact(requestNear(58_200)))
+        assertThrows(IllegalStateException::class.java) { manager.requireFits(requestNear(64_100), "a") }
     }
 
     @Test fun watermarksAreIsolatedByConversationModelAndProvider() {
         val manager = TaskContextManager(Client(), Repo(emptyMap()))
-        manager.recordCompaction(requestNear(26_000), provider)
+        manager.recordCompaction(requestNear(50_000), provider)
 
-        assertFalse(manager.shouldCompact(requestNear(27_000), provider))
-        assertTrue(manager.shouldCompact(requestNear(25_000, owner = "b"), provider))
-        assertTrue(manager.shouldCompact(requestNear(25_000, model = "different-model"), provider))
-        assertTrue(manager.shouldCompact(requestNear(25_000), provider.copy(id = "another-provider")))
+        assertFalse(manager.shouldCompact(requestNear(55_000), provider))
+        assertTrue(manager.shouldCompact(requestNear(49_000, owner = "b"), provider))
+        assertTrue(manager.shouldCompact(requestNear(49_000, model = "different-model"), provider))
+        assertTrue(manager.shouldCompact(requestNear(49_000), provider.copy(id = "another-provider")))
     }
 
     @Test fun aFollowUpPreparationUsesTheSameGrowthWatermarkAsTheRunningTurn() = runTest {
         val rows = shortHistory("a", 4)
         val client = Client { error("One small follow-up must not immediately summarize again") }
         val manager = TaskContextManager(client, Repo(mapOf("a" to rows)))
-        manager.recordCompaction(requestNear(26_000), provider)
+        manager.recordCompaction(requestNear(50_000), provider)
         val prepared = manager.prepare(conversation(), rows, provider, null,
-            projectWindow = { requestNear(27_000) })
+            projectWindow = { requestNear(55_000) })
         assertEquals(rows, prepared.messages)
         assertTrue(client.requests.isEmpty())
         assertNull(prepared.checkpoint)
@@ -142,7 +142,7 @@ class ContextCompactionFrequencyTest {
         val manager = TaskContextManager(Client(), Repo(emptyMap()))
         assertEquals(1, manager.retainedNativeStart(request("short")))
 
-        val large = request("x".repeat(30_000))
+        val large = request("x".repeat(60_000))
         val start = manager.retainedNativeStart(large)
         assertEquals(3, start)
         val kept = large.messages.drop(start!!)

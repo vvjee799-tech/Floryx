@@ -2,6 +2,7 @@ package com.flowchat.app.domain
 
 import com.flowchat.app.domain.chat.AttachmentTools
 import com.flowchat.app.domain.chat.ExecutionStep
+import com.flowchat.app.domain.chat.RecoveryUiTarget
 import com.flowchat.app.domain.chat.TaskContextTools
 import com.flowchat.app.domain.chat.TaskExecutionHistory
 import com.flowchat.app.domain.chat.TaskGoalStatus
@@ -157,6 +158,20 @@ class TaskRecoveryGateTest {
         assertTrue("Older concerns still block exact argument replay",
             TaskRecoveryGate.isAcknowledgedReplay(original, listOf(oldSchemaConcern)))
         assertFalse(TaskRecoveryGate.isAcknowledgedReplay(original, emptyList()))
+    }
+
+    @Test fun uncertainSubmitBlocksOtherActivationToolsUntilTheTargetIsClearlyDifferent() {
+        val submit = ChatToolCall("old", AgentToolDefinitions.TapUiElementToolName, """{"index":2,"screen_id":"old"}""")
+        val target = RecoveryUiTarget("test-app", "submit-control", "Submit")
+        val pending = TaskRecoveryGate.concern("step", "message", submit).copy(uiTarget = target)
+        val sameWithSelector = ChatToolCall("new", AgentToolDefinitions.TapUiTargetToolName,
+            """{"target":{"text":"Submit"},"screen_id":"new"}""")
+        assertTrue(TaskRecoveryGate.isAcknowledgedReplay(sameWithSelector, listOf(pending), target))
+        assertTrue(TaskRecoveryGate.isAcknowledgedReplay(sameWithSelector, listOf(pending)))
+        assertFalse(TaskRecoveryGate.isAcknowledgedReplay(sameWithSelector, listOf(pending),
+            RecoveryUiTarget("test-app", "next-control", "Next")))
+        assertFalse(TaskRecoveryGate.isAcknowledgedReplay(ChatToolCall("read", AgentToolDefinitions.ObserveScreenToolName, "{}"),
+            listOf(pending)))
     }
 
     @Test fun metadataRoundTripPreservesTaskLineageEvidenceAndUserReviewWithoutClaimingVerification() {

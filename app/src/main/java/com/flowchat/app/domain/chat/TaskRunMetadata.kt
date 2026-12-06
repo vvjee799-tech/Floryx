@@ -3,6 +3,9 @@ package com.flowchat.app.domain.chat
 import com.flowchat.app.domain.model.ChatToolCall
 import com.flowchat.app.domain.model.Message
 import com.flowchat.app.domain.model.MessageRole
+import com.flowchat.app.domain.device.DeviceScreenSnapshot
+import com.flowchat.app.domain.device.DeviceUiTargetRequest
+import com.flowchat.app.domain.tools.AgentToolDefinitions as Tools
 import java.security.MessageDigest
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -10,6 +13,10 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 
 /** Goal evidence is separate from the existing response execution state. */
 @Serializable
@@ -22,8 +29,17 @@ data class TaskRecoveryConcern(
     val tool: String,
     val argumentsSha256: String,
     val reason: String = "result_unconfirmed",
-    val replayFingerprintSha256: String? = null
+    val replayFingerprintSha256: String? = null,
+    val uiTarget: RecoveryUiTarget? = null
 )
+
+@Serializable
+data class RecoveryUiTarget(val app: String, val resource: String? = null, val label: String? = null) {
+    fun differsFrom(other: RecoveryUiTarget): Boolean = app != other.app ||
+        resource != null && other.resource != null && resource != other.resource &&
+        (label == null || other.label == null || label != other.label) ||
+        resource == null && other.resource == null && label != null && other.label != null && label != other.label
+}
 
 @Serializable
 data class TaskRunMetadata(
@@ -47,7 +63,8 @@ data class TaskRunMetadata(
     val informationProgress: TaskInformationProgress = TaskInformationProgress(),
     val postconditionEvidence: List<TaskPostconditionEvidence> = emptyList(),
     val effects: List<TaskEffectRecord> = emptyList(),
-    val authorization: TaskAuthorization = TaskAuthorization()
+    val authorization: TaskAuthorization = TaskAuthorization(),
+    val completedEffects: List<TaskRecoveryConcern> = emptyList()
 ) {
     fun encode(): String = json.encodeToString(this)
 
@@ -70,24 +87,50 @@ object TaskRecoveryGate {
         com.flowchat.app.domain.workspace.WorkspaceToolDefinitions.AnswerCompatibility
     )
 
-    const val Guidance = "Recovery verification is required. Only read-only observation is permitted. " +
-        "Inspect the saved evidence and the current state; do not repeat or replace prior actions. " +
+    const val Guidance = "Check unconfirmed actions using read-only evidence before deciding what remains. " +
+        "Do not repeat or replace a previous action unless its source reliably confirms it was not applied. " +
         "Use workspace_list/stat/read/search for phone originals, workspace_inspect_execution for this conversation's Linux copies, " +
         "and terminal_status/read_command_output for command identity, existing output and cleanup. Observations never rerun commands or clear unknown effects. " +
-        "Finish independent read-only goals and report supported findings even while prior changes remain uncertain. " +
-        "Ask only when an unresolved effect prevents a necessary next change, describing the concrete object and decision. " +
-        "Remaining changes require an exact authoritative receipt from a registered effect adapter " +
-        "that resolves the saved uncertainty, or the user's explicit recovery review in the app. Ordinary screen conditions do not resolve uncertain effects."
+        "Continue clearly independent work and report supported findings even while prior changes remain uncertain. " +
+        "Ordinary screen conditions do not establish authoritative absence or clear uncertain effects."
 
     fun isReadOnly(tool: String): Boolean = tool in readOnlyTools
 
     fun concern(stepId: String, messageId: String, call: ChatToolCall, reason: String = "result_unconfirmed") =
         TaskRecoveryConcern(stepId, messageId, call.name, fingerprint(call.arguments), reason, replayFingerprint(call.arguments))
 
-    fun isAcknowledgedReplay(call: ChatToolCall, effects: List<TaskRecoveryConcern>): Boolean = effects.any {
-        it.tool == call.name && (it.argumentsSha256 == fingerprint(call.arguments) ||
-            it.replayFingerprintSha256 == replayFingerprint(call.arguments))
+    private val activationTools = setOf(Tools.TapUiElementToolName, Tools.TapUiTargetToolName,
+        Tools.TapVisualTargetToolName, Tools.DoubleTapUiElementToolName, Tools.PerformEditorActionToolName)
+
+    fun uiTarget(call: ChatToolCall, screen: DeviceScreenSnapshot?): RecoveryUiTarget? {
+        if (call.name !in activationTools || screen == null || screen.sensitive || screen.observationErrorCode != null) return null
+        val fields = runCatching { json.parseToJsonElement(call.arguments) as? JsonObject }.getOrNull() ?: return null
+        if ((fields["screen_id"] as? JsonPrimitive)?.contentOrNull != screen.screenId) return null
+        val node = when (call.name) {
+            Tools.TapUiElementToolName, Tools.DoubleTapUiElementToolName ->
+                screen.elements.singleOrNull { it.index == (fields["index"] as? JsonPrimitive)?.intOrNull }
+            Tools.TapUiTargetToolName -> runCatching { DeviceUiTargetRequest.fromToolArguments(call.arguments) }.getOrNull()
+                ?.let { request -> screen.elements.singleOrNull(request.target::matches) }
+            else -> null
+        }?.takeUnless { it.password }
+        return RecoveryUiTarget(fingerprint(screen.packageName), node?.resourceId?.takeIf(String::isNotBlank)?.let(::fingerprint),
+            node?.displayText?.takeIf(String::isNotBlank)?.let(::fingerprint))
     }
+
+    fun isAcknowledgedReplay(call: ChatToolCall, effects: List<TaskRecoveryConcern>, target: RecoveryUiTarget? = null): Boolean {
+        if (isReadOnly(call.name)) return false
+        val matchingTools = effects.filter { it.tool == call.name || it.tool in activationTools && call.name in activationTools }
+        return matchingTools.any { previous ->
+            if (previous.tool in activationTools && call.name in activationTools) {
+                target == null || previous.uiTarget?.differsFrom(target) != true
+            } else previous.argumentsSha256 == fingerprint(call.arguments) ||
+                previous.replayFingerprintSha256 == replayFingerprint(call.arguments)
+        }
+    }
+
+    fun explicitlyRepeat(instruction: String): Boolean = instruction.trim().trimEnd('。', '！', '.', '!', '？', '?')
+        .lowercase() in setOf("再做一次", "请再做一次", "重新做一次", "请重新做一次", "再帮我打开一次", "do it again", "please do it again",
+            "repeat the task", "repeat the operation", "repeat it")
 
     /** Read the old turn before appending a new User, including legacy evidence. */
     fun legacyConcerns(messages: List<Message>): List<TaskRecoveryConcern> {
@@ -107,7 +150,7 @@ object TaskRecoveryGate {
                     step.effectState != "Unverified" && !legacyUnverified) null
                 else TaskRecoveryConcern(step.stepId ?: "${message.id}:$index", message.id, step.tool,
                     step.argumentsSha256 ?: fingerprint(step.arguments),
-                    replayFingerprintSha256 = step.replayFingerprintSha256 ?: replayFingerprint(step.arguments))
+                    replayFingerprintSha256 = step.replayFingerprintSha256 ?: replayFingerprint(step.arguments), uiTarget = step.uiTarget)
             }
         }
     }
@@ -115,16 +158,32 @@ object TaskRecoveryGate {
     fun merge(vararg concerns: List<TaskRecoveryConcern>): List<TaskRecoveryConcern> =
         concerns.flatMap { it }.distinctBy { it.stepId }
 
-    /** Reconcile a crash between a saved settled-scroll result and its metadata write. Never infer a submit receipt. */
-    fun reconcileObservedScroll(concerns: List<TaskRecoveryConcern>, messages: List<Message>): List<TaskRecoveryConcern> {
-        val completed = messages.flatMap { message ->
-            runCatching { json.decodeFromString<List<ExecutionStep>>(message.executionContext ?: "[]") }.getOrDefault(emptyList())
-        }.filter { it.tool in setOf("swipe_screen", "scroll_container") && it.outcome == "returned" &&
-            it.effectState in setOf("StateObserved", "ProgressObserved", "TargetVerified", "NotDispatched") }
-        return concerns.filterNot { concern -> completed.any { step ->
-            step.stepId == concern.stepId && step.tool == concern.tool && step.argumentsSha256 == concern.argumentsSha256
-        } }
+    private fun executionSteps(messages: List<Message>) = messages.flatMap { message ->
+        runCatching { json.decodeFromString<List<ExecutionStep>>(message.executionContext ?: "[]") }.getOrDefault(emptyList())
+            .mapIndexed { index, step -> Triple(message.id, index, step) }
     }
+
+    /** Reconcile a crash after the result was saved and before the journal was updated. */
+    fun reconcileResults(concerns: List<TaskRecoveryConcern>, messages: List<Message>): List<TaskRecoveryConcern> {
+        if (concerns.isEmpty()) return emptyList()
+        val settled = executionSteps(messages).mapNotNull { (_, _, step) -> step.stepId?.takeIf {
+            step.effectState in setOf("NotDispatched", "TargetVerified") ||
+                step.tool in setOf(Tools.SwipeScreenToolName, Tools.ScrollContainerToolName) &&
+                step.outcome == "returned" && step.effectState in setOf("StateObserved", "ProgressObserved")
+        } }.toSet()
+        return concerns.filterNot { it.stepId in settled }
+    }
+
+    fun completedBeforeResume(messages: List<Message>): List<TaskRecoveryConcern> =
+        executionSteps(messages.drop(messages.indexOfLast { it.role == MessageRole.User } + 1)).mapNotNull { (message, index, step) ->
+            val completed = step.effectState == "TargetVerified" || step.tool in activationTools &&
+                step.effectState in setOf("Dispatched", "StateObserved", "ProgressObserved")
+            if (step.outcome != "returned" || !completed || isReadOnly(step.tool) ||
+                step.tool in setOf(Tools.SwipeScreenToolName, Tools.ScrollContainerToolName)) return@mapNotNull null
+            concern(step.stepId ?: "$message:$index", message, ChatToolCall("", step.tool, step.arguments)).copy(
+                argumentsSha256 = step.argumentsSha256 ?: fingerprint(step.arguments),
+                replayFingerprintSha256 = step.replayFingerprintSha256 ?: replayFingerprint(step.arguments), uiTarget = step.uiTarget)
+        }
 
     fun fingerprint(arguments: String): String {
         val canonical = runCatching { canonical(json.parseToJsonElement(arguments)).toString() }.getOrDefault(arguments)

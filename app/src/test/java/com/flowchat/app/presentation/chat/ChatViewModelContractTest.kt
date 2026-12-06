@@ -16,18 +16,15 @@ class ChatViewModelContractTest {
     }
 
     @Test
-    fun newConversationPrefersSavedValidProviderOverBlankCustomDraft() {
+    fun newConversationUsesSharedAssistantSelection() {
         val source = File("src/main/java/com/flowchat/app/presentation/chat/ChatTaskRuntime.kt").readText()
         val newConversationStart = source.indexOf("fun newConversation()")
         val updateSettingsStart = source.indexOf("fun updateConversationSettings(", newConversationStart)
         val block = source.substring(newConversationStart, updateSettingsStart)
 
-        assertTrue(source.contains("import com.flowchat.app.domain.validation.ProviderConfigValidator"))
-        assertTrue(block.contains("val providers = providerRepository.getProvidersOnce()"))
-        assertTrue(block.contains("providers.firstOrNull { provider ->"))
-        assertTrue(block.contains("ProviderConfigValidator.validate(provider).isEmpty()"))
-        assertTrue(block.contains("providerRepository.getApiKey(provider) != null"))
-        assertTrue(block.contains("providers.firstOrNull { provider -> ProviderConfigValidator.validate(provider).isEmpty() }"))
+        assertTrue(block.contains("AssistantConfiguration.resolve(selected, providers,"))
+        assertTrue(block.contains("providerRepository.getApiKey(it) != null"))
+        assertTrue(block.contains("createConversation(provider.id, chosen.modelName)"))
     }
 
     @Test

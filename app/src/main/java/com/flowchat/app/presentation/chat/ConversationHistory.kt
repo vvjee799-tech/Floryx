@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -35,6 +36,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.flowchat.app.R
 import com.flowchat.app.domain.model.Conversation
+import com.flowchat.app.presentation.common.FlowIconButton
+import com.flowchat.app.presentation.common.roundedPress
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -73,7 +76,7 @@ internal fun ConversationHistory(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
             )
-            IconButton(
+            FlowIconButton(
                 onClick = { archived = !archived },
                 modifier = Modifier.size(36.dp).testTag("history-toggle-archive").semantics {
                     selected = archived
@@ -167,13 +170,17 @@ private fun HistoryRow(
     onSelect: () -> Unit,
     onOpenActions: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(12.dp)
     Row(
         Modifier.fillMaxWidth().heightIn(min = 44.dp)
             .testTag("history-row-${conversation.id}")
             .semantics { selected = active }
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (active) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent)
+            .background(if (active) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent, shape)
+            .roundedPress(interactionSource, shape)
             .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
                 onClick = onSelect,
                 onLongClick = onOpenActions,
                 onLongClickLabel = stringResource(R.string.conversation_actions)
@@ -267,10 +274,11 @@ private fun SheetActionRow(
     onClick: () -> Unit
 ) {
     val iconTint = if (tint == MaterialTheme.colorScheme.error) tint else MaterialTheme.colorScheme.onSurfaceVariant
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .roundedPress(interactionSource, RoundedCornerShape(12.dp))
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)

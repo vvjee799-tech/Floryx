@@ -1,5 +1,8 @@
 package com.flowchat.app.presentation.overlay
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -19,21 +22,27 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -46,6 +55,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,8 +72,6 @@ import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -83,10 +91,19 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.res.painterResource
@@ -94,6 +111,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.flowchat.app.presentation.common.BloomSpinnerFlower
+import com.flowchat.app.presentation.common.FlowIconButton
+import com.flowchat.app.presentation.common.bloomPalette
+import com.flowchat.app.presentation.common.pressFade
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.Lifecycle
@@ -121,6 +142,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -154,6 +176,14 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
     private var anchorY = 0
     private var watchingPanelX: Int? = null
     private var appearance by mutableStateOf(AppAppearance.System)
+    private var dockEdge by mutableStateOf(FloatingDockEdge.Right)
+    private var docked by mutableStateOf(false)
+    private var dockWindowTrimmed by mutableStateOf(false)
+    private var draggingOrb = false
+    private var currentOrbState = FloatingOrbState.Idle
+    private var snapAnimator: ValueAnimator? = null
+    private var idleDockJob: Job? = null
+    private var dockTrimJob: Job? = null
 
     override val lifecycle: Lifecycle get() = lifecycleRegistry
     override val viewModelStore: ViewModelStore get() = serviceViewModelStore
@@ -217,21 +247,28 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        cancelDockAndSnapAnimations()
+        docked = false
+        dockWindowTrimmed = false
         val safeBounds = usableOverlayBounds()
-        val (clampedX, clampedY) = clampCapsulePosition(
+        val capsuleWidth = dp(FloatingCapsuleWidthDp)
+        val capsuleHeight = dp(FloatingCapsuleHeightDp)
+        val (_, clampedY) = clampCapsulePosition(
             anchorX,
             anchorY,
-            dp(FloatingCapsuleWidthDp),
-            dp(FloatingCapsuleHeightDp),
+            capsuleWidth,
+            capsuleHeight,
             safeBounds
         )
-        anchorX = clampedX
+        anchorX = snappedEdgeX(dockEdge, capsuleWidth, safeBounds, dp(FloatingEdgeSnapPaddingDp))
         anchorY = clampedY
         watchingPanelX = null
         updateOverlayWindows()
+        scheduleIdleDockIfEligible()
     }
 
     override fun onDestroy() {
+        cancelDockAndSnapAnimations()
         if (::answerBannerWindow.isInitialized) answerBannerWindow.hide()
         removeOverlay()
         visibilityJob?.cancel()
@@ -247,12 +284,22 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         val safeBounds = usableOverlayBounds()
         val capsuleWidth = dp(FloatingCapsuleWidthDp)
         val capsuleHeight = dp(FloatingCapsuleHeightDp)
+        val edgePadding = dp(FloatingEdgeSnapPaddingDp)
         val prefs = getSharedPreferences(PositionPreferences, MODE_PRIVATE)
         val rawX = if (prefs.contains(PositionXKey)) prefs.getInt(PositionXKey, 0) else safeBounds.right - capsuleWidth
         val rawY = prefs.getInt(PositionYKey, dp(214))
-        val (clampedX, clampedY) = clampCapsulePosition(rawX, rawY, capsuleWidth, capsuleHeight, safeBounds)
-        anchorX = clampedX
-        anchorY = clampedY
+        val savedEdge = prefs.getString(DockEdgeKey, null)?.let { saved ->
+            FloatingDockEdge.entries.firstOrNull { it.name == saved }
+        }
+        val snapped = if (savedEdge != null) {
+            val (_, clampedY) = clampCapsulePosition(rawX, rawY, capsuleWidth, capsuleHeight, safeBounds)
+            SnappedEdgePosition(savedEdge, snappedEdgeX(savedEdge, capsuleWidth, safeBounds, edgePadding), clampedY)
+        } else {
+            snapCapsuleToEdge(rawX, rawY, capsuleWidth, capsuleHeight, safeBounds, edgePadding)
+        }
+        dockEdge = snapped.edge
+        anchorX = snapped.x
+        anchorY = snapped.y
         layoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -300,6 +347,10 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
                         question = question,
                         expanded = expanded,
                         watching = watching,
+                        dockEdge = dockEdge,
+                        docked = docked,
+                        dockWindowTrimmed = dockWindowTrimmed,
+                        onWakeFromDock = { wakeFromDock(scheduleIdle = true) },
                         onExpand = { updateExpanded(true) },
                         onRecognizeScreen = if (state.photoAnswerEnabled) ({ runtime.recognizeScreen(); Unit }) else null,
                         onCollapse = { updateExpanded(false) },
@@ -322,8 +373,11 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
             context = this,
             canDrag = { overlayAttached && !expanded && !automationBusy },
             currentPosition = { layoutParams.x to layoutParams.y },
+            onTouchDown = ::onCollapsedTouchDown,
+            onDragStarted = ::onCollapsedDragStarted,
             onMove = ::moveCollapsedTo,
-            onDragFinished = ::savePosition,
+            onDragFinished = ::onCollapsedDragFinished,
+            onTouchUpWithoutDrag = ::scheduleIdleDockIfEligible,
             onOutsideTouch = ::observeOutsideTouch
         ).apply {
             setViewTreeLifecycleOwner(this@FloatingAssistantService)
@@ -374,7 +428,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
             canDrag = { overlayAttached && expanded && watching && !automationBusy },
             currentPosition = { controlsLayoutParams.x to controlsLayoutParams.y },
             onMove = ::moveWatchingFromControls,
-            onDragFinished = ::savePosition,
+            onDragFinished = { savePosition() },
             onOutsideTouch = ::observeOutsideTouch
         ).apply {
             setViewTreeLifecycleOwner(this@FloatingAssistantService)
@@ -396,12 +450,22 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         visibilityJob = serviceScope.launch {
             var displayedConfirmationId: String? = null
             val occupied = combine(bridge.appInForeground, bridge.assistantPanels) { foreground, panels -> foreground || panels > 0 }
-            combine(bridge.state, occupied, bridge.uiInteractionCount, bridge.screenCaptureCount, bridge.displayCaptureCount) { state, appInForeground, interactions, captures, displayCaptures ->
-                OverlayVisibility(!appInForeground && (state.canChat || state.canRecognizeScreen), state.isStreaming, interactions > 0,
-                    (Build.VERSION.SDK_INT < 34 && captures > 0) || displayCaptures > 0,
-                    state.pendingDeviceActionConfirmation?.requestId)
-            }.distinctUntilChanged().collect { (shouldShow, streaming, busy, captureHidden, confirmationId) ->
+            val captureHiddenFlow = combine(bridge.screenCaptureCount, bridge.displayCaptureCount) { captures, displayCaptures ->
+                (Build.VERSION.SDK_INT < 34 && captures > 0) || displayCaptures > 0
+            }
+            combine(bridge.state, bridge.screenQuestion, occupied, bridge.uiInteractionCount, captureHiddenFlow) {
+                state, question, appInForeground, interactions, captureHidden ->
+                OverlayVisibility(
+                    show = !appInForeground && (state.canChat || state.canRecognizeScreen),
+                    streaming = state.isStreaming,
+                    busy = interactions > 0,
+                    captureHidden = captureHidden,
+                    confirmationId = state.pendingDeviceActionConfirmation?.requestId,
+                    orbState = resolveFloatingOrbState(state, question)
+                )
+            }.distinctUntilChanged().collect { (shouldShow, streaming, busy, captureHidden, confirmationId, orbState) ->
                 automationBusy = busy
+                currentOrbState = orbState
                 if (shouldShow && confirmationId != null && confirmationId != displayedConfirmationId) {
                     expanded = true
                     watching = true
@@ -411,9 +475,14 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
                 if (expanded && (streaming || busy)) watching = true
                 if (shouldShow && FloatingAssistantPermission.isGranted(this@FloatingAssistantService)) {
                     showOverlay()
-                    updateOverlayWindows()
+                    if (!canAutoDockOrb(orbState, expanded, draggingOrb, busy) && (docked || dockWindowTrimmed)) {
+                        wakeFromDock(scheduleIdle = false)
+                    } else {
+                        updateOverlayWindows()
+                    }
                     overlayContainer.visibility = if (captureHidden) View.INVISIBLE else View.VISIBLE
                     if (captureHidden && controlsAttached) controlsContainer.visibility = View.INVISIBLE
+                    scheduleIdleDockIfEligible()
                 } else {
                     removeOverlay()
                 }
@@ -421,8 +490,14 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         }
     }
 
-    private data class OverlayVisibility(val show: Boolean, val streaming: Boolean, val busy: Boolean,
-        val captureHidden: Boolean, val confirmationId: String?)
+    private data class OverlayVisibility(
+        val show: Boolean,
+        val streaming: Boolean,
+        val busy: Boolean,
+        val captureHidden: Boolean,
+        val confirmationId: String?,
+        val orbState: FloatingOrbState
+    )
 
     private fun showOverlay() {
         if (overlayAttached) return
@@ -434,6 +509,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
     }
 
     private fun removeOverlay() {
+        cancelDockAndSnapAnimations()
         removeControls()
         if (!overlayAttached) return
         clearOverlayFocus()
@@ -441,14 +517,26 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         overlayAttached = false
         expanded = false
         watching = false
+        docked = false
+        dockWindowTrimmed = false
+        draggingOrb = false
         watchingPanelX = null
     }
 
     private fun updateExpanded(value: Boolean) {
+        cancelDockAndSnapAnimations()
         expanded = value
         watching = value && (bridge.state.value.isStreaming || automationBusy)
+        if (value) {
+            docked = false
+            dockWindowTrimmed = false
+        } else {
+            val safeBounds = usableOverlayBounds()
+            anchorX = snappedEdgeX(dockEdge, dp(FloatingCapsuleWidthDp), safeBounds, dp(FloatingEdgeSnapPaddingDp))
+        }
         if (!value || !watching) watchingPanelX = null
         updateOverlayWindows()
+        scheduleIdleDockIfEligible()
     }
 
     private fun clearOverlayFocus() {
@@ -512,6 +600,14 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
             layoutParams.height = WindowManager.LayoutParams.WRAP_CONTENT
             controlsLayoutParams.x = pos.controlsX
             controlsLayoutParams.y = pos.controlsY
+        } else if (dockWindowTrimmed && docked) {
+            val dockedWidth = dp(FloatingDockedTabWidthDp)
+            val maxY = (safeBounds.bottom - capsuleHeight).coerceAtLeast(safeBounds.top)
+            anchorY = anchorY.coerceIn(safeBounds.top, maxY)
+            layoutParams.x = flushEdgeX(dockEdge, dockedWidth, safeBounds)
+            layoutParams.y = anchorY
+            layoutParams.width = dockedWidth
+            layoutParams.height = capsuleHeight
         } else {
             val (clampedX, clampedY) = clampCapsulePosition(anchorX, anchorY, capsuleWidth, capsuleHeight, safeBounds)
             anchorX = clampedX
@@ -553,6 +649,158 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         if (!controlsAttached) return
         runCatching { windowManager.removeViewImmediate(controlsContainer) }
         controlsAttached = false
+    }
+
+    private fun onCollapsedTouchDown() {
+        idleDockJob?.cancel()
+        idleDockJob = null
+    }
+
+    private fun onCollapsedDragStarted(): Pair<Int, Int> {
+        cancelDockAndSnapAnimations()
+        draggingOrb = true
+        val safeBounds = usableOverlayBounds()
+        val capsuleWidth = dp(FloatingCapsuleWidthDp)
+        if (dockWindowTrimmed || docked) {
+            dockWindowTrimmed = false
+            docked = false
+            anchorX = flushEdgeX(dockEdge, capsuleWidth, safeBounds)
+            updateOverlayWindows()
+        }
+        return anchorX to anchorY
+    }
+
+    private fun onCollapsedDragFinished() {
+        draggingOrb = false
+        if (!overlayAttached || expanded || automationBusy) return
+        val safeBounds = usableOverlayBounds()
+        val capsuleWidth = dp(FloatingCapsuleWidthDp)
+        val capsuleHeight = dp(FloatingCapsuleHeightDp)
+        val snapped = snapCapsuleToEdge(
+            x = anchorX,
+            y = anchorY,
+            width = capsuleWidth,
+            height = capsuleHeight,
+            safeBounds = safeBounds,
+            edgeMarginPx = dp(FloatingEdgeSnapPaddingDp)
+        )
+        dockEdge = snapped.edge
+        anchorY = snapped.y
+        val targetX = snapped.x
+        val startX = anchorX
+        savePosition(targetX, anchorY, dockEdge)
+        if (startX == targetX) {
+            anchorX = targetX
+            updateOverlayWindows()
+            scheduleIdleDockIfEligible()
+            return
+        }
+        animateAnchorX(fromX = startX, toX = targetX, durationMillis = FloatingEdgeSnapDurationMillis) {
+            scheduleIdleDockIfEligible()
+        }
+    }
+
+    private fun scheduleIdleDockIfEligible() {
+        idleDockJob?.cancel()
+        idleDockJob = null
+        if (!overlayAttached || docked || !canAutoDockOrb(currentOrbState, expanded, draggingOrb, automationBusy)) return
+        idleDockJob = serviceScope.launch {
+            delay(FloatingIdleDockDelayMillis)
+            enterIdleDock()
+        }
+    }
+
+    private fun enterIdleDock() {
+        if (!overlayAttached || !canAutoDockOrb(currentOrbState, expanded, draggingOrb, automationBusy)) return
+        snapAnimator?.cancel()
+        snapAnimator = null
+        dockTrimJob?.cancel()
+        dockTrimJob = null
+        val safeBounds = usableOverlayBounds()
+        val capsuleWidth = dp(FloatingCapsuleWidthDp)
+        val flushX = flushEdgeX(dockEdge, capsuleWidth, safeBounds)
+        docked = true
+        animateAnchorX(fromX = anchorX, toX = flushX, durationMillis = FloatingDockMorphDurationMillis) {
+            if (overlayAttached && docked && canAutoDockOrb(currentOrbState, expanded, draggingOrb, automationBusy)) {
+                dockWindowTrimmed = true
+                updateOverlayWindows()
+            }
+        }
+        dockTrimJob = serviceScope.launch {
+            delay(FloatingDockMorphDurationMillis + 16L)
+            if (overlayAttached && docked && !dockWindowTrimmed &&
+                canAutoDockOrb(currentOrbState, expanded, draggingOrb, automationBusy)) {
+                dockWindowTrimmed = true
+                updateOverlayWindows()
+            }
+        }
+    }
+
+    private fun wakeFromDock(scheduleIdle: Boolean) {
+        cancelDockAndSnapAnimations()
+        val safeBounds = usableOverlayBounds()
+        val capsuleWidth = dp(FloatingCapsuleWidthDp)
+        val flushX = flushEdgeX(dockEdge, capsuleWidth, safeBounds)
+        val targetX = snappedEdgeX(dockEdge, capsuleWidth, safeBounds, dp(FloatingEdgeSnapPaddingDp))
+        if (dockWindowTrimmed) {
+            dockWindowTrimmed = false
+            anchorX = flushX
+            updateOverlayWindows()
+        }
+        if (docked) {
+            docked = false
+            animateAnchorX(fromX = anchorX, toX = targetX, durationMillis = FloatingDockMorphDurationMillis) {
+                if (scheduleIdle) scheduleIdleDockIfEligible()
+            }
+        } else {
+            anchorX = targetX
+            updateOverlayWindows()
+            if (scheduleIdle) scheduleIdleDockIfEligible()
+        }
+    }
+
+    private fun animateAnchorX(fromX: Int, toX: Int, durationMillis: Long, onFinished: (() -> Unit)? = null) {
+        snapAnimator?.cancel()
+        if (fromX == toX) {
+            anchorX = toX
+            updateOverlayWindows()
+            onFinished?.invoke()
+            return
+        }
+        var cancelled = false
+        snapAnimator = ValueAnimator.ofInt(fromX, toX).apply {
+            duration = durationMillis
+            interpolator = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
+            addUpdateListener { animation ->
+                if (!overlayAttached || expanded || draggingOrb) {
+                    cancel()
+                    return@addUpdateListener
+                }
+                anchorX = animation.animatedValue as Int
+                updateOverlayWindows()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                    if (snapAnimator === animation) snapAnimator = null
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (snapAnimator === animation) snapAnimator = null
+                    if (!cancelled) onFinished?.invoke()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun cancelDockAndSnapAnimations() {
+        idleDockJob?.cancel()
+        idleDockJob = null
+        dockTrimJob?.cancel()
+        dockTrimJob = null
+        snapAnimator?.cancel()
+        snapAnimator = null
     }
 
     private fun moveCollapsedTo(targetX: Int, targetY: Int) {
@@ -605,11 +853,12 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         return Rect(0, dp(24), metrics.widthPixels, (metrics.heightPixels - dp(24)).coerceAtLeast(dp(24)))
     }
 
-    private fun savePosition() {
+    private fun savePosition(x: Int = anchorX, y: Int = anchorY, edge: FloatingDockEdge = dockEdge) {
         getSharedPreferences(PositionPreferences, MODE_PRIVATE)
             .edit()
-            .putInt(PositionXKey, anchorX)
-            .putInt(PositionYKey, anchorY)
+            .putInt(PositionXKey, x)
+            .putInt(PositionYKey, y)
+            .putString(DockEdgeKey, edge.name)
             .apply()
     }
 
@@ -658,6 +907,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         const val PositionPreferences = "floating_assistant_position"
         const val PositionXKey = "position_x"
         const val PositionYKey = "position_y"
+        const val DockEdgeKey = "dock_edge"
         const val OutputWindowTitle = "FloryxOutput"
         const val ControlsWindowTitle = "FloryxControls"
     }
@@ -667,8 +917,11 @@ private class DraggableOverlayContainer(
     context: Context,
     private val canDrag: () -> Boolean,
     private val currentPosition: () -> Pair<Int, Int>,
+    private val onTouchDown: (() -> Unit)? = null,
+    private val onDragStarted: (() -> Pair<Int, Int>)? = null,
     private val onMove: (Int, Int) -> Unit,
     private val onDragFinished: () -> Unit,
+    private val onTouchUpWithoutDrag: (() -> Unit)? = null,
     private val onOutsideTouch: (MotionEvent) -> Unit
 ) : FrameLayout(context) {
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
@@ -686,6 +939,7 @@ private class DraggableOverlayContainer(
                 dragging = false
                 tracking = canDrag()
                 if (tracking) {
+                    onTouchDown?.invoke()
                     downRawX = ev.rawX
                     downRawY = ev.rawY
                     val (x, y) = currentPosition()
@@ -699,6 +953,10 @@ private class DraggableOverlayContainer(
                     val dy = ev.rawY - downRawY
                     if (!dragging && hypot(dx.toDouble(), dy.toDouble()) > touchSlop) {
                         dragging = true
+                        onDragStarted?.invoke()?.let { (nx, ny) ->
+                            startX = nx
+                            startY = ny
+                        }
                         val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }
                         super.dispatchTouchEvent(cancel)
                         cancel.recycle()
@@ -711,11 +969,15 @@ private class DraggableOverlayContainer(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 val wasDragging = dragging
+                val wasTracking = tracking
                 tracking = false
                 dragging = false
                 if (wasDragging) {
                     onDragFinished()
                     return true
+                }
+                if (wasTracking) {
+                    onTouchUpWithoutDrag?.invoke()
                 }
             }
         }
@@ -730,6 +992,17 @@ internal data class ExpandedOverlayPositions(
     val controlsY: Int
 )
 
+internal enum class FloatingDockEdge {
+    Left,
+    Right
+}
+
+internal data class SnappedEdgePosition(
+    val edge: FloatingDockEdge,
+    val x: Int,
+    val y: Int
+)
+
 internal fun clampCapsulePosition(
     x: Int,
     y: Int,
@@ -741,6 +1014,71 @@ internal fun clampCapsulePosition(
     val maxY = (safeBounds.bottom - height).coerceAtLeast(safeBounds.top)
     return x.coerceIn(safeBounds.left, maxX) to y.coerceIn(safeBounds.top, maxY)
 }
+
+internal fun snappedEdgeX(
+    edge: FloatingDockEdge,
+    width: Int,
+    safeBounds: Rect,
+    edgeMarginPx: Int
+): Int {
+    val maxWindowX = (safeBounds.right - width).coerceAtLeast(safeBounds.left)
+    val target = when (edge) {
+        FloatingDockEdge.Left -> safeBounds.left + edgeMarginPx
+        FloatingDockEdge.Right -> safeBounds.right - width - edgeMarginPx
+    }
+    return target.coerceIn(safeBounds.left, maxWindowX)
+}
+
+internal fun flushEdgeX(
+    edge: FloatingDockEdge,
+    width: Int,
+    safeBounds: Rect
+): Int {
+    val maxWindowX = (safeBounds.right - width).coerceAtLeast(safeBounds.left)
+    return when (edge) {
+        FloatingDockEdge.Left -> safeBounds.left
+        FloatingDockEdge.Right -> maxWindowX
+    }
+}
+
+internal fun snapCapsuleToEdge(
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int,
+    safeBounds: Rect,
+    edgeMarginPx: Int
+): SnappedEdgePosition {
+    val (clampedX, clampedY) = clampCapsulePosition(x, y, width, height, safeBounds)
+    val centerX = clampedX + width / 2f
+    val midX = (safeBounds.left + safeBounds.right) / 2f
+    val edge = if (centerX < midX) FloatingDockEdge.Left else FloatingDockEdge.Right
+    return SnappedEdgePosition(
+        edge = edge,
+        x = snappedEdgeX(edge, width, safeBounds, edgeMarginPx),
+        y = clampedY
+    )
+}
+
+internal fun resolveFloatingOrbState(
+    state: FloatingAssistantState,
+    question: ScreenQuestionState
+): FloatingOrbState = when {
+    state.isStreaming || question.phase == ScreenQuestionPhase.Capturing -> FloatingOrbState.Streaming
+    question.phase == ScreenQuestionPhase.Failed ||
+        state.progress?.phase == FloatingTaskPhase.Failed ||
+        !state.errorMessage.isNullOrBlank() -> FloatingOrbState.Error
+    state.progress?.phase == FloatingTaskPhase.Finished -> FloatingOrbState.Done
+    else -> FloatingOrbState.Idle
+}
+
+internal fun canAutoDockOrb(
+    orbState: FloatingOrbState,
+    expanded: Boolean,
+    dragging: Boolean,
+    automationBusy: Boolean
+): Boolean = !expanded && !dragging && !automationBusy &&
+    (orbState == FloatingOrbState.Idle || orbState == FloatingOrbState.Done)
 
 internal fun computeExpandedOverlayPositions(
     anchorX: Int,
@@ -792,12 +1130,23 @@ internal fun computeExpandedOverlayPositions(
     }
 }
 
+internal enum class FloatingOrbState {
+    Idle,
+    Streaming,
+    Done,
+    Error
+}
+
 @Composable
 private fun FloatingAssistantOverlay(
     state: FloatingAssistantState,
     question: ScreenQuestionState,
     expanded: Boolean,
     watching: Boolean,
+    dockEdge: FloatingDockEdge,
+    docked: Boolean,
+    dockWindowTrimmed: Boolean,
+    onWakeFromDock: () -> Unit,
     onExpand: () -> Unit,
     onRecognizeScreen: (() -> Unit)?,
     onCollapse: () -> Unit,
@@ -805,10 +1154,12 @@ private fun FloatingAssistantOverlay(
     onStop: () -> Unit,
     onConfirmationResponse: (String, String, Boolean) -> Unit
 ) {
+    val orbState = resolveFloatingOrbState(state, question)
+    val bubbleWindowWidthDp = if (dockWindowTrimmed && docked) FloatingDockedTabWidthDp else FloatingCapsuleWidthDp
     Crossfade(
         targetState = expanded to watching,
-        // Do not retain the outgoing panel's rectangular bounds around a collapsed capsule handle.
-        modifier = if (expanded) Modifier else Modifier.size(FloatingCapsuleWidthDp.dp, FloatingCapsuleHeightDp.dp).clip(FloatingCapsuleShape),
+        // Keep a small breathing margin around the circular orb so the outer shimmer ring is never clipped.
+        modifier = if (expanded) Modifier else Modifier.size(bubbleWindowWidthDp.dp, FloatingCapsuleHeightDp.dp),
         animationSpec = tween(140, easing = FastOutSlowInEasing),
         label = "floating-assistant"
     ) { (isExpanded, isWatching) ->
@@ -824,9 +1175,17 @@ private fun FloatingAssistantOverlay(
             )
         } else {
             FloatingAssistantBubble(
-                isStreaming = state.isStreaming || question.phase == ScreenQuestionPhase.Capturing,
-                onClick = onExpand,
-                onLongClick = onRecognizeScreen
+                orbState = orbState,
+                dockEdge = dockEdge,
+                docked = docked,
+                dockWindowTrimmed = dockWindowTrimmed,
+                onClick = if (docked) onWakeFromDock else onExpand,
+                onLongClick = onRecognizeScreen?.let { action ->
+                    {
+                        if (docked) onWakeFromDock()
+                        action()
+                    }
+                }
             )
         }
     }
@@ -835,75 +1194,256 @@ private fun FloatingAssistantOverlay(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FloatingAssistantBubble(
-    isStreaming: Boolean,
+    orbState: FloatingOrbState,
+    dockEdge: FloatingDockEdge,
+    docked: Boolean,
+    dockWindowTrimmed: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?
 ) {
     val haptics = LocalHapticFeedback.current
-    val pulse = if (isStreaming) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val palette = bloomPalette()
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+    val errorColor = MaterialTheme.colorScheme.error
+    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
+
+    // Infinite shimmer/breath runs strictly while streaming; Idle/Done/Error run zero infinite animations.
+    val streamingAngle: Float
+    val streamingBreath: Float
+    if (orbState == FloatingOrbState.Streaming) {
         val transition = rememberInfiniteTransition(label = "assistant-activity")
-        val animatedPulse by transition.animateFloat(
-            initialValue = 0.42f,
-            targetValue = 0.95f,
+        val animatedAngle by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(900, easing = FastOutSlowInEasing),
+                animation = tween(durationMillis = 2400, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "assistant-ring-angle"
+        )
+        val animatedBreath by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2000, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
             ),
-            label = "assistant-ring"
+            label = "assistant-breath"
         )
-        animatedPulse
+        streamingAngle = animatedAngle
+        streamingBreath = animatedBreath
     } else {
-        0.58f
+        streamingAngle = 0f
+        streamingBreath = 0f
     }
+
+    val settlePulse = remember { Animatable(0f) }
+    LaunchedEffect(orbState) {
+        when (orbState) {
+            FloatingOrbState.Done -> {
+                settlePulse.snapTo(1f)
+                settlePulse.animateTo(0f, tween(700, easing = FastOutSlowInEasing))
+            }
+            FloatingOrbState.Error -> {
+                settlePulse.snapTo(1f)
+                settlePulse.animateTo(0.25f, tween(650, easing = FastOutSlowInEasing))
+            }
+            else -> settlePulse.snapTo(0f)
+        }
+    }
+
+    val morphSpecDp = remember { tween<androidx.compose.ui.unit.Dp>(FloatingDockMorphDurationMillis.toInt(), easing = FastOutSlowInEasing) }
+    val morphSpecFloat = remember { tween<Float>(FloatingDockMorphDurationMillis.toInt(), easing = FastOutSlowInEasing) }
+    val surfaceWidth by animateDpAsState(
+        targetValue = if (docked) FloatingDockedTabWidthDp.dp else FloatingOrbDiameterDp.dp,
+        animationSpec = morphSpecDp,
+        label = "dock-width"
+    )
+    val surfaceHeight by animateDpAsState(
+        targetValue = if (docked) FloatingDockedTabHeightDp.dp else FloatingOrbDiameterDp.dp,
+        animationSpec = morphSpecDp,
+        label = "dock-height"
+    )
+    val edgeInset by animateDpAsState(
+        targetValue = if (docked) 0.dp else ((FloatingCapsuleWidthDp - FloatingOrbDiameterDp) / 2).dp,
+        animationSpec = morphSpecDp,
+        label = "dock-edge-inset"
+    )
+    val outerCorner by animateDpAsState(
+        targetValue = if (docked) 0.dp else (FloatingOrbDiameterDp / 2).dp,
+        animationSpec = morphSpecDp,
+        label = "dock-outer-corner"
+    )
+    val innerCorner by animateDpAsState(
+        targetValue = if (docked) FloatingDockedCornerRadiusDp.dp else (FloatingOrbDiameterDp / 2).dp,
+        animationSpec = morphSpecDp,
+        label = "dock-inner-corner"
+    )
+    val orbAlpha by animateFloatAsState(
+        targetValue = if (docked) FloatingDockedAlpha else 1f,
+        animationSpec = morphSpecFloat,
+        label = "dock-alpha"
+    )
+    val fFontSizeSp by animateFloatAsState(
+        targetValue = if (docked) 16f else 21f,
+        animationSpec = morphSpecFloat,
+        label = "dock-font-size"
+    )
+    val morphShape = if (dockEdge == FloatingDockEdge.Left) {
+        RoundedCornerShape(
+            topStart = outerCorner,
+            bottomStart = outerCorner,
+            topEnd = innerCorner,
+            bottomEnd = innerCorner
+        )
+    } else {
+        RoundedCornerShape(
+            topStart = innerCorner,
+            bottomStart = innerCorner,
+            topEnd = outerCorner,
+            bottomEnd = outerCorner
+        )
+    }
+
+    val fColor by animateColorAsState(
+        targetValue = when (orbState) {
+            FloatingOrbState.Idle, FloatingOrbState.Done -> tertiaryColor
+            FloatingOrbState.Streaming -> primaryColor
+            FloatingOrbState.Error -> errorColor
+        },
+        animationSpec = tween(220),
+        label = "orb-f-color"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when (orbState) {
+            FloatingOrbState.Idle -> outlineVariant
+            FloatingOrbState.Streaming -> primaryColor.copy(alpha = 0.28f)
+            FloatingOrbState.Done -> tertiaryColor
+            FloatingOrbState.Error -> errorColor
+        },
+        animationSpec = tween(220),
+        label = "orb-border-color"
+    )
+
+    val glowAlpha = when (orbState) {
+        FloatingOrbState.Idle -> 0f
+        FloatingOrbState.Streaming -> 0.24f + 0.34f * streamingBreath
+        FloatingOrbState.Done -> 0.16f + 0.48f * settlePulse.value
+        FloatingOrbState.Error -> 0.38f
+    }
+    val glowBlurDp = when (orbState) {
+        FloatingOrbState.Idle -> 0f
+        FloatingOrbState.Streaming -> 4f + 8f * streamingBreath
+        FloatingOrbState.Done -> 4f + 8f * settlePulse.value
+        FloatingOrbState.Error -> 8f
+    }
+    val glowBlurPx = with(LocalDensity.current) { glowBlurDp.dp.toPx() }
+    val shimmerBrush = remember(primaryColor, palette.apricot) {
+        Brush.sweepGradient(
+            0.0f to Color.Transparent,
+            0.18f to primaryColor.copy(alpha = 0.18f),
+            0.40f to primaryColor,
+            0.55f to palette.apricot,
+            0.74f to primaryColor.copy(alpha = 0.15f),
+            0.92f to Color.Transparent,
+            1.0f to Color.Transparent
+        )
+    }
+
+    val boxWidthDp = if (dockWindowTrimmed && docked) FloatingDockedTabWidthDp else FloatingCapsuleWidthDp
     Box(
         modifier = Modifier
-            .size(FloatingCapsuleWidthDp.dp, FloatingCapsuleHeightDp.dp)
-            .clip(FloatingCapsuleShape)
-            .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-                onLongClickLabel = stringResource(R.string.screen_question_action),
-                onLongClick = onLongClick?.let { action -> {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    action()
-                } }
-            ),
-        contentAlignment = Alignment.Center
+            .size(boxWidthDp.dp, FloatingCapsuleHeightDp.dp),
+        contentAlignment = if (dockEdge == FloatingDockEdge.Left) Alignment.CenterStart else Alignment.CenterEnd
     ) {
+        // Outer flowing shimmer & breathing halo layer (visible when awake as circular orb)
+        if (!docked) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val orbRadius = FloatingOrbDiameterDp.dp.toPx() / 2f
+                when (orbState) {
+                    FloatingOrbState.Streaming -> {
+                        drawCircle(
+                            color = primaryColor.copy(alpha = 0.08f + 0.12f * streamingBreath),
+                            radius = orbRadius + (1.5f + 2f * streamingBreath).dp.toPx(),
+                            style = Stroke(width = 2.5.dp.toPx())
+                        )
+                        rotate(streamingAngle, pivot = center) {
+                            drawCircle(
+                                brush = shimmerBrush,
+                                radius = orbRadius + 0.5.dp.toPx(),
+                                style = Stroke(width = 1.75.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+                    FloatingOrbState.Done -> if (settlePulse.value > 0.01f) {
+                        drawCircle(
+                            color = tertiaryColor.copy(alpha = 0.32f * settlePulse.value),
+                            radius = orbRadius + (1f + 3f * (1f - settlePulse.value)).dp.toPx(),
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
+                    FloatingOrbState.Error -> {
+                        drawCircle(
+                            color = errorColor.copy(alpha = 0.18f + 0.18f * settlePulse.value),
+                            radius = orbRadius + 2.dp.toPx(),
+                            style = Stroke(width = 2.dp.toPx())
+                        )
+                    }
+                    FloatingOrbState.Idle -> Unit
+                }
+            }
+        }
+
         Surface(
-            modifier = Modifier.fillMaxSize(),
-            shape = FloatingCapsuleShape,
+            modifier = Modifier
+                .padding(
+                    start = if (dockEdge == FloatingDockEdge.Left) edgeInset else 0.dp,
+                    end = if (dockEdge == FloatingDockEdge.Right) edgeInset else 0.dp
+                )
+                .size(width = surfaceWidth, height = surfaceHeight)
+                .graphicsLayer { alpha = orbAlpha }
+                .clip(morphShape)
+                .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onClick,
+                    onLongClickLabel = stringResource(R.string.screen_question_action),
+                    onLongClick = onLongClick?.let { action -> {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        action()
+                    } }
+                ),
+            shape = morphShape,
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = 2.dp,
+            border = BorderStroke(1.dp, borderColor),
+            shadowElevation = if (docked) 1.dp else 2.dp,
             tonalElevation = 0.dp
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally
+            // 'f' remains completely stationary; only its color and soft shadow glow reflect task state.
+            Box(
+                modifier = Modifier.fillMaxSize().pressFade(interactionSource),
+                contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 4.dp, height = 16.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (isStreaming) {
-                                MaterialTheme.colorScheme.primary.copy(alpha = pulse)
-                            } else {
-                                MaterialTheme.colorScheme.tertiary
-                            }
-                        )
-                )
                 Text(
                     text = "f",
                     style = com.flowchat.app.ui.theme.PaperWordmark.copy(
-                        fontSize = 14.sp,
-                        lineHeight = 16.sp,
-                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                        fontSize = fFontSizeSp.sp,
+                        lineHeight = (fFontSizeSp + 2f).sp,
+                        fontStyle = androidx.compose.ui.text.font.FontStyle.Italic,
+                        shadow = if (glowBlurPx > 0.5f && !docked) {
+                            Shadow(
+                                color = fColor.copy(alpha = glowAlpha),
+                                offset = Offset.Zero,
+                                blurRadius = glowBlurPx
+                            )
+                        } else {
+                            Shadow.None
+                        }
                     ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = fColor,
+                    modifier = Modifier.offset(x = if (docked) 0.dp else (-1).dp, y = (-1).dp)
                 )
             }
         }
@@ -944,7 +1484,7 @@ internal fun ExpandedAssistantPanel(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.app_name), style = com.flowchat.app.ui.theme.PaperWordmark.copy(fontSize = 20.sp),
                     color = MaterialTheme.colorScheme.tertiary, modifier = Modifier.weight(1f))
-                if (!watching) IconButton(onClick = onCollapse, modifier = Modifier.size(48.dp)) {
+                if (!watching) FlowIconButton(onClick = onCollapse, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.KeyboardArrowUp,
                         contentDescription = stringResource(R.string.collapse_floating_assistant),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1067,7 +1607,7 @@ private fun FloatingProgressStatus(state: FloatingAssistantState, modifier: Modi
     Column(modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (phase.isActive) {
-                CircularProgressIndicator(Modifier.size(16.dp), color = MaterialTheme.colorScheme.onSurface, strokeWidth = 2.dp)
+                BloomSpinnerFlower(size = 16.dp)
                 Spacer(Modifier.width(8.dp))
             }
             Text(stringResource(label), style = MaterialTheme.typography.labelLarge,
@@ -1109,7 +1649,7 @@ private fun WatchingAssistantControls(
                     Text(stringResource(R.string.floating_assistant_reply))
                 }
             }
-            IconButton(onClick = onCollapse, modifier = Modifier.size(48.dp)) {
+            FlowIconButton(onClick = onCollapse, modifier = Modifier.size(48.dp)) {
                 Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = stringResource(R.string.collapse_floating_assistant))
             }
         }
@@ -1165,7 +1705,7 @@ private fun OverlayComposer(
                 }
             )
             if (isStreaming) {
-                IconButton(
+                FlowIconButton(
                     onClick = onStop,
                     modifier = Modifier.size(48.dp)
                 ) {
@@ -1184,7 +1724,7 @@ private fun OverlayComposer(
                     }
                 }
             } else {
-                IconButton(
+                FlowIconButton(
                     onClick = {
                         text.trim().takeIf { it.isNotEmpty() }?.let { value ->
                             onSend(value)
@@ -1222,6 +1762,15 @@ private fun FlowChatMark(modifier: Modifier = Modifier) {
     )
 }
 
-private const val FloatingCapsuleWidthDp = 32
-private const val FloatingCapsuleHeightDp = 54
-private val FloatingCapsuleShape = RoundedCornerShape(16.dp)
+private const val FloatingOrbDiameterDp = 44
+private const val FloatingCapsuleWidthDp = 52
+private const val FloatingCapsuleHeightDp = 52
+private const val FloatingEdgeSnapPaddingDp = 4
+private const val FloatingDockedTabWidthDp = 24
+private const val FloatingDockedTabHeightDp = 48
+private const val FloatingDockedCornerRadiusDp = 14
+private const val FloatingDockedAlpha = 0.78f
+private const val FloatingEdgeSnapDurationMillis = 260L
+private const val FloatingDockMorphDurationMillis = 240L
+private const val FloatingIdleDockDelayMillis = 3_000L
+private val FloatingCapsuleShape = CircleShape

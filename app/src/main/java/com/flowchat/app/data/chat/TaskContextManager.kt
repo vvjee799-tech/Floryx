@@ -19,11 +19,11 @@ import kotlinx.serialization.json.*
 import java.util.concurrent.ConcurrentHashMap
 
 data class ContextLimits(
-    val softTokens: Int = 24_000,
-    val hardTokens: Int = 32_000,
+    val softTokens: Int = 48_000,
+    val hardTokens: Int = 64_000,
     val triggerTurns: Int = Int.MAX_VALUE,
     val keepTurns: Int = 4,
-    val batchTokens: Int = 20_000,
+    val batchTokens: Int = 32_000,
     val targetTokens: Int = softTokens / 2,
     val minGrowthTokens: Int = softTokens / 6,
     val modelWindowTokens: Int? = null,

@@ -61,8 +61,12 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun FlowStatusRow(title: String, status: String, modifier: Modifier = Modifier,
     ready: Boolean = false, onClick: (() -> Unit)? = null) {
+    val interactionSource = if (onClick != null) remember { MutableInteractionSource() } else null
+    val trailingFeedback = if (interactionSource != null) Modifier.pressFade(interactionSource) else Modifier
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp)
-        .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+        .then(if (onClick != null) {
+            Modifier.clickable(interactionSource = interactionSource, indication = null, role = Role.Button, onClick = onClick)
+        } else Modifier)
         .padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
@@ -71,9 +75,10 @@ internal fun FlowStatusRow(title: String, status: String, modifier: Modifier = M
                 ready -> MaterialTheme.colorScheme.tertiary
                 onClick != null && status.isNotBlank() -> MaterialTheme.colorScheme.primary
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
-            })
+            }, modifier = trailingFeedback)
         if (onClick != null) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            stringResource(R.string.open), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            stringResource(R.string.open), Modifier.size(18.dp).then(trailingFeedback),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

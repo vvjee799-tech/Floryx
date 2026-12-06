@@ -2,6 +2,7 @@ package com.flowchat.app.presentation.chat
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -113,13 +114,18 @@ internal fun TerminalSettingsScreen(
 @Composable
 private fun CommandRecord(entry: CommandSnapshot, nowMillis: Long, onStop: (String) -> Unit, onRecheckCleanup: (String) -> Unit) {
     var expanded by remember(entry.id) { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
     val failed = entry.status in listOf(CommandStatus.Failed, CommandStatus.TimedOut) ||
         (entry.status == CommandStatus.Exited && entry.exitCode != 0)
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clickable { expanded = !expanded }.padding(vertical = 4.dp),
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .clickable(interactionSource = interactionSource, indication = null) { expanded = !expanded }
+            .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val titleModifier = Modifier.weight(1f)
             Text("$ ${entry.command}", fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium,
-                maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
+                modifier = if (entry.isRunning) titleModifier.pressFade(interactionSource) else titleModifier)
             Column(horizontalAlignment = Alignment.End) {
                 Text(stringResource(when (entry.status) {
                     CommandStatus.Running -> if (entry.startIntentId == entry.id) R.string.command_starting else R.string.terminal_running
@@ -135,7 +141,8 @@ private fun CommandRecord(entry: CommandSnapshot, nowMillis: Long, onStop: (Stri
             if (entry.isRunning) TextButton(onClick = { onStop(entry.id) },
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Text(stringResource(R.string.stop)) }
             else Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                stringResource(if (expanded) R.string.terminal_collapse_output else R.string.terminal_expand_output), Modifier.size(18.dp),
+                stringResource(if (expanded) R.string.terminal_collapse_output else R.string.terminal_expand_output),
+                Modifier.size(18.dp).pressFade(interactionSource),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         entry.cleanup?.takeIf { it.state == CommandCleanupState.Unverified || it.state == CommandCleanupState.Releasing }?.let {

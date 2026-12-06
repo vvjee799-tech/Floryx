@@ -9,6 +9,36 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.flowchat.app.R
 
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+internal fun ChatRecoveryActions(state: ChatUiState, viewModel: ChatViewModel) {
+    val recovery = state.taskRecovery
+    val extendBudget = recovery == null && state.taskBudgetPaused && state.taskBudget?.isExhausted == true
+    Column(Modifier.fillMaxWidth()) {
+        if (recovery != null) Text(stringResource(R.string.task_status_uncertain), style = MaterialTheme.typography.bodyMedium)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = {
+                when {
+                    extendBudget -> viewModel.continueWithFreshBudget()
+                    recovery != null -> viewModel.resumeInterruptedTask()
+                    state.deviceTaskPaused -> viewModel.resumeDeviceTask()
+                    else -> viewModel.resumeInterruptedTask()
+                }
+            }, modifier = Modifier.testTag("chat-recovery-continue")) {
+                Text(stringResource(when {
+                    extendBudget -> R.string.task_status_extend_budget
+                    recovery != null -> R.string.task_status_check_again
+                    else -> R.string.device_task_resume
+                }))
+            }
+            if (recovery?.canAcknowledge == true) TextButton(onClick = { viewModel.acknowledgeTaskRecovery(recovery.runId) }) {
+                Text(stringResource(R.string.task_status_skip_uncertain))
+            }
+            TextButton(onClick = viewModel::endInterruptedTask) { Text(stringResource(R.string.device_task_end)) }
+        }
+    }
+}
+
 internal data class TaskStatusActions(
     val stop: () -> Unit = {}, val continueTask: () -> Unit = {}, val end: () -> Unit = {},
     val resumeDevice: () -> Unit = {}, val powerRecheck: () -> Unit = {},

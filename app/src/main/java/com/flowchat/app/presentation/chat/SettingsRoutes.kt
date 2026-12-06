@@ -44,6 +44,7 @@ internal fun AppSettingsRoute(
         onOpenWorkspace = onOpenWorkspace,
         workspaceName = workspace.location?.name,
         onMemoryEnabledChange = viewModel::setMemoryEnabled,
+        onBehaviorPolicyChange = viewModel::setBehaviorPolicyEnabled,
         onUsageTrackingChange = viewModel::setUsageTrackingEnabled,
         onFloatingBallChange = { enabled ->
             viewModel.setFloatingBallEnabled(enabled)

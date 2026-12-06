@@ -8,15 +8,19 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -27,10 +31,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -52,6 +58,76 @@ object FlowLayout {
     val Gutter = 24.dp
     val ContentWidth = 720.dp
     val TouchTarget = 48.dp
+}
+
+@Composable
+internal fun Modifier.pressFade(interactionSource: InteractionSource): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+    return alpha(when {
+        pressed -> 0.6f
+        focused -> 0.8f
+        else -> 1f
+    })
+}
+
+@Composable
+internal fun Modifier.roundedPress(interactionSource: InteractionSource, shape: Shape): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+    val color = MaterialTheme.colorScheme.onSurface
+    val opacity = when {
+        pressed -> 0.08f
+        focused -> 0.06f
+        else -> 0f
+    }
+    return clip(shape).drawWithContent {
+        drawContent()
+        if (opacity > 0f) drawRect(color.copy(alpha = opacity))
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FlowDropdownMenuItem(
+    text: @Composable () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    CompositionLocalProvider(LocalRippleConfiguration provides null) {
+        DropdownMenuItem(
+            text = text,
+            onClick = onClick,
+            modifier = modifier.padding(horizontal = 4.dp)
+                .roundedPress(interactionSource, RoundedCornerShape(10.dp)),
+            leadingIcon = leadingIcon,
+            trailingIcon = trailingIcon,
+            enabled = enabled,
+            interactionSource = interactionSource
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FlowIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    CompositionLocalProvider(LocalRippleConfiguration provides null) {
+        IconButton(onClick, modifier, enabled, interactionSource = interactionSource) {
+            Box(Modifier.pressFade(interactionSource), contentAlignment = Alignment.Center) {
+                content()
+            }
+        }
+    }
 }
 
 @Composable
@@ -78,7 +154,7 @@ fun FlowSheetHeader(title: String, onClose: () -> Unit, modifier: Modifier = Mod
     FlowDialogSystemBars()
     Row(modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-        IconButton(onClick = onClose) { Icon(Icons.Default.Close, stringResource(R.string.close), Modifier.size(22.dp)) }
+        FlowIconButton(onClick = onClose) { Icon(Icons.Default.Close, stringResource(R.string.close), Modifier.size(22.dp)) }
     }
 }
 

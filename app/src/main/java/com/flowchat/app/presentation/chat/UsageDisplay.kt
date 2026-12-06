@@ -1,6 +1,7 @@
 package com.flowchat.app.presentation.chat
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import com.flowchat.app.R
 import com.flowchat.app.data.db.UsageRecord
 import com.flowchat.app.data.usage.*
+import com.flowchat.app.presentation.common.pressFade
 import java.text.DateFormat
 import java.util.Date
 import java.text.NumberFormat
@@ -43,23 +45,26 @@ internal fun UsageDisplay(records: List<UsageRecord>, supported: Boolean, modifi
         reported.isEmpty() -> stringResource(R.string.usage_missing)
         else -> "${formatter.format(input + output)} Token${if (incomplete) " *" else ""}"
     }
-    Column(modifier.heightIn(min = 48.dp).testTag("usage_summary").clickable { details = true }
+    val interactionSource = remember { MutableInteractionSource() }
+    val textFeedback = Modifier.pressFade(interactionSource)
+    Column(modifier.heightIn(min = 48.dp).testTag("usage_summary")
+        .clickable(interactionSource = interactionSource, indication = null) { details = true }
         .padding(vertical = 4.dp, horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (balance.status == BalanceStatus.Ready) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(stringResource(R.string.balance_label), style = MaterialTheme.typography.labelMedium,
+                Text(stringResource(R.string.balance_label), modifier = textFeedback, style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(balance.balances.joinToString(" / ") { entry ->
                     (if (entry.currency == "CNY") "¥" else "US$") + entry.total
                 }, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).then(textFeedback))
             }
         } else {
-            Text(balanceText, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+            Text(balanceText, modifier = textFeedback, style = MaterialTheme.typography.labelMedium, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(total, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+        Text(total, modifier = textFeedback, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
             maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (details) AlertDialog(onDismissRequest = { details = false },

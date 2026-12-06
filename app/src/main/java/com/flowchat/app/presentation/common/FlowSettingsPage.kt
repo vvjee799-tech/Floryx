@@ -33,7 +33,7 @@ internal fun FlowSettingsPage(
                 expandedHeight = 56.dp,
                 title = { Text(title, style = MaterialTheme.typography.titleMedium) },
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back")) {
+                    FlowIconButton(onClick = onBack, modifier = Modifier.testTag("settings_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back), Modifier.size(22.dp))
                     }
                 },

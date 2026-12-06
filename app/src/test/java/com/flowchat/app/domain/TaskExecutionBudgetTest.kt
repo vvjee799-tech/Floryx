@@ -342,8 +342,8 @@ class TaskExecutionBudgetTest {
         assertEquals(1, limits.maxStages)
 
         val defaultCommand = TaskExecutionBudgetLimits.commandCompatible()
-        assertEquals(160, defaultCommand.totalToolCalls)
-        assertEquals(1_800_000L, defaultCommand.totalActiveMillis)
+        assertEquals(240, defaultCommand.totalToolCalls)
+        assertEquals(3_600_000L, defaultCommand.totalActiveMillis)
         assertEquals(64_000_000L, defaultCommand.totalEstimatedTokens)
 
         val defaultGeneral = TaskExecutionBudgetLimits()
@@ -351,6 +351,35 @@ class TaskExecutionBudgetTest {
         assertEquals(240, defaultGeneral.totalToolCalls)
         assertEquals(64_000_000L, defaultGeneral.totalEstimatedTokens)
         assertEquals(8, defaultGeneral.maxStages)
+    }
+
+    @Test fun unrestrictedProfileNeverStopsOnCountsTimeTokensOrNoProgress() {
+        val clock = Clock()
+        val budget = TaskExecutionBudget(
+            limits = TaskExecutionBudgetLimits.unrestricted(),
+            clockMillis = clock::read
+        )
+        assertTrue(budget.isUnrestricted)
+        assertEquals(Long.MAX_VALUE, budget.remainingActiveMillis)
+
+        repeat(500) {
+            assertEquals(TaskBudgetDisposition.Continue, budget.reserveTool().disposition)
+            assertEquals(TaskBudgetDisposition.Continue, budget.recordProgress(false).disposition)
+        }
+        repeat(300) {
+            assertEquals(TaskBudgetDisposition.Continue, budget.reserveModel(1_000_000L).disposition)
+        }
+        clock.now = 10_000_000L
+        assertEquals(Long.MAX_VALUE, budget.remainingActiveMillis)
+        assertEquals(TaskBudgetDisposition.Continue, budget.checkBeforeOperation(Long.MAX_VALUE / 2).disposition)
+        assertEquals(TaskBudgetDisposition.Continue, budget.checkpoint("unused", pendingEffects = true).disposition)
+
+        val saved = budget.snapshot()
+        assertFalse(saved.isExhausted)
+        assertEquals(500, saved.totalToolCalls)
+        assertEquals(300, saved.totalModelCalls)
+        assertEquals(300_000_000L, saved.totalEstimatedTokens)
+        assertEquals(10_000_000L, saved.totalActiveMillis)
     }
 
     @Test fun exhaustedPredicateDistinguishesTerminalStageStopsFromResumableStages() {

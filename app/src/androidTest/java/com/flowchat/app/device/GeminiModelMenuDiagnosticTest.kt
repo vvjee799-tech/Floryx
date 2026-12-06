@@ -52,7 +52,7 @@ class GeminiModelMenuDiagnosticTest {
                     CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.BottomCenter) {
                             MessageComposer("", null, false, true, false, listOf(provider), conversation,
-                                {}, {}, {}, {}, {}, {}, {}, { _, model -> selected = model },
+                                {}, {}, {}, {}, {}, onPickAttachment = {}, onClearAttachment = {}, onSelectModel = { _, model -> selected = model },
                                 providerModelOptions = options.value, onOpenModelOptions = { opens++ })
                         }
                     }

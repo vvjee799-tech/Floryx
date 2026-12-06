@@ -79,6 +79,50 @@ class WorkspaceEngineTest {
         assertEquals("retained result", File(phone, "result.txt").readText())
     }
 
+    @Test fun partialReplacementLeavesOriginalAndLocalResultIntactAcrossRestart() {
+        val original = source("original.txt", "complete original")
+        val first = engine()
+        access.failHalfway = true
+        fails { first.write("chat1", location, "original.txt", "complete result", first.read(location, "original.txt").revision) }
+        assertEquals("complete original", original.readText())
+        val restarted = engine()
+        val pending = restarted.pending("chat1").single()
+        assertEquals("complete result", File(commands, "chat1/${pending.localPath}").readText())
+        access.failHalfway = false
+        assertEquals("original.txt", restarted.publishPending("chat1", pending.localPath).path)
+        assertEquals("complete result", original.readText())
+    }
+
+    @Test fun createOnlyProviderKeepsOriginalAndReusesConflictCopyAfterLostConfirmation() {
+        val original = source("original.txt", "complete original")
+        val first = engine()
+        access.canReplace = false
+        access.loseConfirmation = true
+        fails { first.write("chat1", location, "original.txt", "complete result", first.read(location, "original.txt").revision) }
+        val copy = phone.listFiles()!!.single { it != original }
+        assertEquals("complete result", copy.readText())
+        original.writeText("external edit")
+        access.loseConfirmation = false
+        val restarted = engine()
+        val pendingPath = restarted.pending("chat1").single().localPath
+        val saved = restarted.publishPending("chat1", pendingPath)
+        assertTrue(saved.conflict)
+        assertEquals(copy.name, saved.path)
+        assertEquals(saved, engine().publishPending("chat1", pendingPath))
+        assertEquals("external edit", original.readText())
+        assertEquals(2, phone.listFiles()!!.size)
+    }
+
+    @Test fun editBetweenInitialReadAndAtomicCommitIsSavedAsConflict() {
+        val original = source("original.txt", "original")
+        val first = engine()
+        access.beforeReplace = { original.writeText("external edit") }
+        val saved = first.write("chat1", location, original.name, "result", first.read(location, original.name).revision)
+        assertTrue(saved.conflict)
+        assertEquals("external edit", original.readText())
+        assertEquals("result", File(phone, saved.path).readText())
+    }
+
     @Test fun cancellationLeavesRegisteredOutputsAvailableWithoutPublishingPartialFiles() {
         val engine = engine()
         engine.prepareOutputs("chat1", location, listOf("partial.txt"))
@@ -122,6 +166,25 @@ class WorkspaceEngineTest {
         staged("a", "file.txt").writeText("unsaved")
         fails { engine.importFiles("a", location, listOf("file.txt")) }
         assertEquals("unsaved", staged("a", "file.txt").readText())
+    }
+
+    @Test fun deletionReviewIncludesModifiedImportsAndUndeclaredWorkspaceOutputs() {
+        val first = engine()
+        source("input.txt", "phone original")
+        first.importFiles("a", location, listOf("input.txt"))
+        staged("a", "input.txt").writeText("edited import")
+        staged("a", "undeclared.txt").writeText("generated result")
+        first.executionDirectory("b", location)
+        staged("b", "other.txt").writeText("other chat")
+
+        val restarted = engine()
+        val outputs = restarted.unsavedOutputs("a")
+        assertEquals(setOf("input.txt", "undeclared.txt"), outputs.map { it.path }.toSet())
+        restarted.saveOutput("a", outputs.single { it.path == "undeclared.txt" })
+        assertEquals("generated result", File(phone, "undeclared.txt").readText())
+        assertEquals(listOf("input.txt"), restarted.unsavedOutputs("a").map { it.path })
+        assertEquals("phone original", File(phone, "input.txt").readText())
+        assertEquals("other chat", staged("b", "other.txt").readText())
     }
 
     @Test fun revokedAndReadOnlyAccessAreReportedWithoutFallback() {
@@ -174,6 +237,10 @@ class WorkspaceEngineTest {
     private class FakeFiles(private val root: File) : WorkspaceFileAccess {
         var permission = WorkspaceAccess.ReadWrite
         var failWrites = false
+        var failHalfway = false
+        var canReplace = true
+        var loseConfirmation = false
+        var beforeReplace: (() -> Unit)? = null
         override fun status(location: WorkspaceLocation) = WorkspaceStatus(permission)
         override fun list(location: WorkspaceLocation, path: String, offset: Int, limit: Int): WorkspacePage {
             val all = (if (path.isEmpty()) root else File(root, path)).listFiles()!!.sortedBy { it.name }
@@ -193,7 +260,24 @@ class WorkspaceEngineTest {
         override fun exists(location: WorkspaceLocation, path: String) = File(root, path).exists()
         override fun write(location: WorkspaceLocation, path: String, bytes: ByteArray) {
             check(!failWrites) { "Simulated save failure" }
-            File(root, path).apply { parentFile?.mkdirs(); writeBytes(bytes) }
+            val target = File(root, path)
+            target.parentFile?.mkdirs()
+            java.nio.file.Files.write(target.toPath(), bytes, java.nio.file.StandardOpenOption.CREATE_NEW)
+            check(!loseConfirmation) { "Simulated lost save confirmation" }
+        }
+        override fun replaceIfUnchanged(location: WorkspaceLocation, path: String, expectedRevision: String, bytes: ByteArray): Boolean {
+            if (!canReplace) return false
+            val target = File(root, path)
+            beforeReplace?.invoke()
+            if (WorkspacePaths.digest(target.readBytes()) != expectedRevision) return false
+            val temporary = File.createTempFile("staging", null, target.parentFile)
+            try {
+                temporary.writeBytes(if (failHalfway) bytes.copyOf(bytes.size / 2) else bytes)
+                check(!failHalfway && !failWrites) { "Simulated interrupted staging write" }
+                java.nio.file.Files.move(temporary.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally { temporary.delete() }
+            return true
         }
         override fun rename(location: WorkspaceLocation, path: String, newName: String): String {
             val source = File(root, path)
