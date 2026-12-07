@@ -1,6 +1,7 @@
 package com.flowchat.app.presentation.chat
 
 import java.io.File
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,6 +44,6 @@ class ChatViewModelContractTest {
         assertTrue(sendBlock.contains("assistant = chatRepository.appendMessage("))
         assertTrue(sendBlock.contains("activeAssistantMessageId = assistant.id"))
         assertTrue(source.contains("private suspend fun ensureVisibleAssistantSegmentBeforeToolCall("))
-        assertTrue(source.contains("ReplyPolicy.toolPreface"))
+        assertFalse(source.contains("ReplyPolicy.toolPreface"))
     }
 }

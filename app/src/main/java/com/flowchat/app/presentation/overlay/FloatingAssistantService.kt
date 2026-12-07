@@ -178,12 +178,10 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
     private var appearance by mutableStateOf(AppAppearance.System)
     private var dockEdge by mutableStateOf(FloatingDockEdge.Right)
     private var docked by mutableStateOf(false)
-    private var dockWindowTrimmed by mutableStateOf(false)
     private var draggingOrb = false
     private var currentOrbState = FloatingOrbState.Idle
     private var snapAnimator: ValueAnimator? = null
     private var idleDockJob: Job? = null
-    private var dockTrimJob: Job? = null
 
     override val lifecycle: Lifecycle get() = lifecycleRegistry
     override val viewModelStore: ViewModelStore get() = serviceViewModelStore
@@ -249,7 +247,6 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         super.onConfigurationChanged(newConfig)
         cancelDockAndSnapAnimations()
         docked = false
-        dockWindowTrimmed = false
         val safeBounds = usableOverlayBounds()
         val capsuleWidth = dp(FloatingCapsuleWidthDp)
         val capsuleHeight = dp(FloatingCapsuleHeightDp)
@@ -301,8 +298,8 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         anchorX = snapped.x
         anchorY = snapped.y
         layoutParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            capsuleWidth,
+            capsuleHeight,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -349,7 +346,6 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
                         watching = watching,
                         dockEdge = dockEdge,
                         docked = docked,
-                        dockWindowTrimmed = dockWindowTrimmed,
                         onWakeFromDock = { wakeFromDock(scheduleIdle = true) },
                         onExpand = { updateExpanded(true) },
                         onRecognizeScreen = if (state.photoAnswerEnabled) ({ runtime.recognizeScreen(); Unit }) else null,
@@ -388,8 +384,9 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
             addView(
                 overlayView,
                 FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
-                    FrameLayout.LayoutParams.WRAP_CONTENT
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.TOP or (if (dockEdge == FloatingDockEdge.Right) Gravity.END else Gravity.START)
                 )
             )
         }
@@ -475,7 +472,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
                 if (expanded && (streaming || busy)) watching = true
                 if (shouldShow && FloatingAssistantPermission.isGranted(this@FloatingAssistantService)) {
                     showOverlay()
-                    if (!canAutoDockOrb(orbState, expanded, draggingOrb, busy) && (docked || dockWindowTrimmed)) {
+                    if (!canAutoDockOrb(orbState, expanded, draggingOrb, busy) && docked) {
                         wakeFromDock(scheduleIdle = false)
                     } else {
                         updateOverlayWindows()
@@ -518,7 +515,6 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         expanded = false
         watching = false
         docked = false
-        dockWindowTrimmed = false
         draggingOrb = false
         watchingPanelX = null
     }
@@ -529,7 +525,6 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         watching = value && (bridge.state.value.isStreaming || automationBusy)
         if (value) {
             docked = false
-            dockWindowTrimmed = false
         } else {
             val safeBounds = usableOverlayBounds()
             anchorX = snappedEdgeX(dockEdge, dp(FloatingCapsuleWidthDp), safeBounds, dp(FloatingEdgeSnapPaddingDp))
@@ -600,14 +595,6 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
             layoutParams.height = WindowManager.LayoutParams.WRAP_CONTENT
             controlsLayoutParams.x = pos.controlsX
             controlsLayoutParams.y = pos.controlsY
-        } else if (dockWindowTrimmed && docked) {
-            val dockedWidth = dp(FloatingDockedTabWidthDp)
-            val maxY = (safeBounds.bottom - capsuleHeight).coerceAtLeast(safeBounds.top)
-            anchorY = anchorY.coerceIn(safeBounds.top, maxY)
-            layoutParams.x = flushEdgeX(dockEdge, dockedWidth, safeBounds)
-            layoutParams.y = anchorY
-            layoutParams.width = dockedWidth
-            layoutParams.height = capsuleHeight
         } else {
             val (clampedX, clampedY) = clampCapsulePosition(anchorX, anchorY, capsuleWidth, capsuleHeight, safeBounds)
             anchorX = clampedX
@@ -624,6 +611,16 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         overlayView.importantForAccessibility = a11yMode
         controlsContainer.importantForAccessibility = a11yMode
         controlsView.importantForAccessibility = a11yMode
+        val viewLp = overlayView.layoutParams as FrameLayout.LayoutParams
+        val targetViewWidth = if (expanded) FrameLayout.LayoutParams.WRAP_CONTENT else FrameLayout.LayoutParams.MATCH_PARENT
+        val targetViewHeight = if (expanded) FrameLayout.LayoutParams.WRAP_CONTENT else FrameLayout.LayoutParams.MATCH_PARENT
+        val targetViewGravity = Gravity.TOP or (if (!expanded && dockEdge == FloatingDockEdge.Right) Gravity.END else Gravity.START)
+        if (viewLp.width != targetViewWidth || viewLp.height != targetViewHeight || viewLp.gravity != targetViewGravity) {
+            viewLp.width = targetViewWidth
+            viewLp.height = targetViewHeight
+            viewLp.gravity = targetViewGravity
+            overlayView.layoutParams = viewLp
+        }
         runCatching { windowManager.updateViewLayout(overlayContainer, layoutParams) }
         if (passive) {
             controlsContainer.visibility = if (automationBusy && !confirming) View.INVISIBLE else View.VISIBLE
@@ -661,8 +658,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         draggingOrb = true
         val safeBounds = usableOverlayBounds()
         val capsuleWidth = dp(FloatingCapsuleWidthDp)
-        if (dockWindowTrimmed || docked) {
-            dockWindowTrimmed = false
+        if (docked) {
             docked = false
             anchorX = flushEdgeX(dockEdge, capsuleWidth, safeBounds)
             updateOverlayWindows()
@@ -714,39 +710,17 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         if (!overlayAttached || !canAutoDockOrb(currentOrbState, expanded, draggingOrb, automationBusy)) return
         snapAnimator?.cancel()
         snapAnimator = null
-        dockTrimJob?.cancel()
-        dockTrimJob = null
         val safeBounds = usableOverlayBounds()
         val capsuleWidth = dp(FloatingCapsuleWidthDp)
         val flushX = flushEdgeX(dockEdge, capsuleWidth, safeBounds)
         docked = true
-        animateAnchorX(fromX = anchorX, toX = flushX, durationMillis = FloatingDockMorphDurationMillis) {
-            if (overlayAttached && docked && canAutoDockOrb(currentOrbState, expanded, draggingOrb, automationBusy)) {
-                dockWindowTrimmed = true
-                updateOverlayWindows()
-            }
-        }
-        dockTrimJob = serviceScope.launch {
-            delay(FloatingDockMorphDurationMillis + 16L)
-            if (overlayAttached && docked && !dockWindowTrimmed &&
-                canAutoDockOrb(currentOrbState, expanded, draggingOrb, automationBusy)) {
-                dockWindowTrimmed = true
-                updateOverlayWindows()
-            }
-        }
+        animateAnchorX(fromX = anchorX, toX = flushX, durationMillis = FloatingDockMorphDurationMillis)
     }
 
     private fun wakeFromDock(scheduleIdle: Boolean) {
         cancelDockAndSnapAnimations()
         val safeBounds = usableOverlayBounds()
-        val capsuleWidth = dp(FloatingCapsuleWidthDp)
-        val flushX = flushEdgeX(dockEdge, capsuleWidth, safeBounds)
-        val targetX = snappedEdgeX(dockEdge, capsuleWidth, safeBounds, dp(FloatingEdgeSnapPaddingDp))
-        if (dockWindowTrimmed) {
-            dockWindowTrimmed = false
-            anchorX = flushX
-            updateOverlayWindows()
-        }
+        val targetX = snappedEdgeX(dockEdge, dp(FloatingCapsuleWidthDp), safeBounds, dp(FloatingEdgeSnapPaddingDp))
         if (docked) {
             docked = false
             animateAnchorX(fromX = anchorX, toX = targetX, durationMillis = FloatingDockMorphDurationMillis) {
@@ -797,8 +771,6 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
     private fun cancelDockAndSnapAnimations() {
         idleDockJob?.cancel()
         idleDockJob = null
-        dockTrimJob?.cancel()
-        dockTrimJob = null
         snapAnimator?.cancel()
         snapAnimator = null
     }
@@ -1145,7 +1117,6 @@ private fun FloatingAssistantOverlay(
     watching: Boolean,
     dockEdge: FloatingDockEdge,
     docked: Boolean,
-    dockWindowTrimmed: Boolean,
     onWakeFromDock: () -> Unit,
     onExpand: () -> Unit,
     onRecognizeScreen: (() -> Unit)?,
@@ -1155,11 +1126,10 @@ private fun FloatingAssistantOverlay(
     onConfirmationResponse: (String, String, Boolean) -> Unit
 ) {
     val orbState = resolveFloatingOrbState(state, question)
-    val bubbleWindowWidthDp = if (dockWindowTrimmed && docked) FloatingDockedTabWidthDp else FloatingCapsuleWidthDp
     Crossfade(
         targetState = expanded to watching,
         // Keep a small breathing margin around the circular orb so the outer shimmer ring is never clipped.
-        modifier = if (expanded) Modifier else Modifier.size(bubbleWindowWidthDp.dp, FloatingCapsuleHeightDp.dp),
+        modifier = if (expanded) Modifier else Modifier.fillMaxSize(),
         animationSpec = tween(140, easing = FastOutSlowInEasing),
         label = "floating-assistant"
     ) { (isExpanded, isWatching) ->
@@ -1178,7 +1148,6 @@ private fun FloatingAssistantOverlay(
                 orbState = orbState,
                 dockEdge = dockEdge,
                 docked = docked,
-                dockWindowTrimmed = dockWindowTrimmed,
                 onClick = if (docked) onWakeFromDock else onExpand,
                 onLongClick = onRecognizeScreen?.let { action ->
                     {
@@ -1197,7 +1166,6 @@ private fun FloatingAssistantBubble(
     orbState: FloatingOrbState,
     dockEdge: FloatingDockEdge,
     docked: Boolean,
-    dockWindowTrimmed: Boolean,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)?
 ) {
@@ -1352,10 +1320,8 @@ private fun FloatingAssistantBubble(
         )
     }
 
-    val boxWidthDp = if (dockWindowTrimmed && docked) FloatingDockedTabWidthDp else FloatingCapsuleWidthDp
     Box(
-        modifier = Modifier
-            .size(boxWidthDp.dp, FloatingCapsuleHeightDp.dp),
+        modifier = Modifier.fillMaxSize(),
         contentAlignment = if (dockEdge == FloatingDockEdge.Left) Alignment.CenterStart else Alignment.CenterEnd
     ) {
         // Outer flowing shimmer & breathing halo layer (visible when awake as circular orb)

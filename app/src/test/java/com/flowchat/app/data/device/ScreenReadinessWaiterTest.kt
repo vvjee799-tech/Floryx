@@ -126,4 +126,25 @@ class ScreenReadinessWaiterTest {
         assertSame(canvas, ScreenReadinessWaiter({ current }, changes) { testScheduler.currentTime }.observe(sensitive))
         assertEquals(170L, testScheduler.currentTime)
     }
+
+    @Test fun completeLiveMediaWindowSettlesWithoutHittingMaxTimeout() = runTest {
+        val bounds = com.flowchat.app.domain.device.DeviceBounds(0, 0, 600, 1000)
+        var tick = 0
+        fun frame(): DeviceScreenSnapshot {
+            tick++
+            val title = com.flowchat.app.domain.device.DeviceUiElement(0, "TextView", "短视频作者", null, "author",
+                com.flowchat.app.domain.device.DeviceBounds(20, 700, 300, 750), false, false, false, true, nodePath = "0/0")
+            val clock = com.flowchat.app.domain.device.DeviceUiElement(1, "TextView", "00:0$tick", null, "clock",
+                com.flowchat.app.domain.device.DeviceBounds(20, 800, 120, 840), false, false, false, true, nodePath = "0/1")
+            val seek = com.flowchat.app.domain.device.DeviceUiElement(2, "android.widget.SeekBar", "00:0$tick", null, "seek",
+                com.flowchat.app.domain.device.DeviceBounds(0, 960, 600, 990), false, false, false, true,
+                range = com.flowchat.app.domain.device.DeviceRangeInfo(0, 0f, 100f, tick.toFloat()), nodePath = "0/2")
+            return DeviceScreenSnapshot("com.ss.android.ugc.aweme", "Main", listOf(title, clock, seek), windowId = 1,
+                geometry = com.flowchat.app.domain.device.DeviceScreenGeometry(bounds, 600, 1000, 0),
+                windowContentSha256 = "sha-$tick")
+        }
+        val result = ScreenReadinessWaiter({ frame() }, MutableStateFlow(0L)) { testScheduler.currentTime }.observe()
+        assertNotNull(result)
+        assertEquals(120L, testScheduler.currentTime)
+    }
 }

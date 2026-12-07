@@ -1047,7 +1047,7 @@ class ShizukuDeviceAssistantGateway @Inject constructor(
         if (executionInBackground()) background.scrollContainer(index, direction, screenId) else performScreenAction(
             toolName = com.flowchat.app.domain.tools.AgentToolDefinitions.ScrollContainerToolName,
             summary = "The selected container scroll was dispatched.", expectedScreenId = screenId,
-            requiresSnapshot = true, scrollIndex = index
+            requiresSnapshot = true, targetIndex = index, scrollIndex = index
         ) { service, screen ->
             val owner = taskControl.currentTask
             service.scrollContainer(index, direction, screen) { checkPhoneAction(owner) }

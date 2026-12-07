@@ -46,10 +46,13 @@ internal class ScreenReadinessWaiter(
     }
 
     suspend fun observe(waitForChangeFrom: DeviceScreenSnapshot? = null): DeviceScreenSnapshot? {
-        fun sameRead(first: DeviceScreenSnapshot?, second: DeviceScreenSnapshot): Boolean =
-            first?.hasSameUi(second) == true &&
+        fun sameRead(first: DeviceScreenSnapshot?, second: DeviceScreenSnapshot): Boolean {
+            if (first == null) return false
+            if (first.hasSameUi(second) &&
                 (first.observationErrorCode == null && (first.observationScope != null || first.elementQuery != null) ||
-                    first.windowContentSha256 == second.windowContentSha256)
+                    first.windowContentSha256 == second.windowContentSha256)) return true
+            return !first.truncated && !second.truncated && first.elements.isNotEmpty() && first.hasSameSettledUi(second)
+        }
         val started = nowMillis()
         var revision = changes.value
         var previous = readScreen()

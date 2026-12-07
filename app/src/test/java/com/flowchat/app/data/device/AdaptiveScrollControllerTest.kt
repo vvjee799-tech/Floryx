@@ -151,4 +151,32 @@ class AdaptiveScrollControllerTest {
         assertTrue(result.asToolContent(), result.success)
         assertNotEquals("ui_scroll_container_moved", result.errorCode)
     }
+
+    @Test fun livePlaybackTelemetrySettlesQuicklyAfterSwipe() = runTest {
+        val bounds = DeviceBounds(0, 0, 600, 1000)
+        val ic = DeviceInteractionContext(listOf(DeviceWindowRegion(1, DeviceWindowKind.Application, 0, bounds, listOf(bounds), true, true)))
+        var page = 0
+        var tick = 0
+        fun feedScreen(): DeviceScreenSnapshot {
+            tick++
+            val pager = DeviceUiElement(0, "ViewPager", null, "feed", null, bounds, false, false, true, true, nodePath = "0")
+            val title = DeviceUiElement(1, "TextView", "Video #$page", null, "title", DeviceBounds(20, 700, 500, 760),
+                false, false, false, true, parentIndex = 0, nodePath = "0/0")
+            val clock = DeviceUiElement(2, "TextView", "00:0$tick", null, "clock", DeviceBounds(20, 820, 120, 860),
+                false, false, false, true, parentIndex = 0, nodePath = "0/1")
+            val seek = DeviceUiElement(3, "android.widget.SeekBar", "00:0$tick", null, "seek", DeviceBounds(0, 960, 600, 990),
+                false, false, false, true, range = DeviceRangeInfo(0, 0f, 100f, tick.toFloat()), parentIndex = 0, nodePath = "0/2")
+            return DeviceScreenSnapshot("com.ss.android.ugc.aweme", "Main", listOf(pager, title, clock, seek),
+                capturedAt = testScheduler.currentTime, windowId = 1, geometry = DeviceScreenGeometry(bounds, 600, 1000, 0),
+                interactionContext = ic)
+        }
+        val controller = AdaptiveScrollController { testScheduler.currentTime }
+        val result = controller.scroll(feedScreen(), DeviceScrollRequest(DeviceSwipeDirection.Up, 65), "task", 16,
+            read = { feedScreen() }, capture = { DeviceToolResult(false, "No image") },
+            dispatch = { _, _, _ -> page++; AdaptiveScrollDispatch(true) }, check = {})
+        assertTrue(result.asToolContent(), result.success)
+        assertEquals(true, result.scrollFeedback?.settled)
+        assertEquals(DeviceActionOutcome.ProgressObserved, result.actionOutcome)
+        assertEquals(1, page)
+    }
 }

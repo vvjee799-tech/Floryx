@@ -37,7 +37,6 @@ class ChatScreenContractTest {
         assertTrue(settingsBlock.contains("R.string.memory"))
         assertTrue(settingsBlock.contains("R.string.language"))
         assertTrue(settingsBlock.contains("R.string.appearance"))
-        assertFalse(settingsBlock.contains("BuildConfig.VERSION_NAME"))
         assertFalse(source.contains("showLifeToolsDialog"))
         assertFalse(source.contains("private fun LifeToolsDialog("))
         assertTrue(deviceAssistantBlock.contains("onPowerModeEnabledChange: (Boolean) -> Unit"))
@@ -262,7 +261,6 @@ class ChatScreenContractTest {
         assertTrue(settings.contains("AppLanguage.entries.forEach"))
         assertTrue(settings.contains("onAppAppearanceChange(option)"))
         assertTrue(settings.contains("AppLocale.setLanguage(context, option)"))
-        assertFalse(settings.contains("BuildConfig.VERSION_NAME"))
     }
 
     @Test
@@ -932,6 +930,44 @@ class ChatScreenContractTest {
         assertTrue(strings.contains("name=\"behavior_policy_subtitle\""))
         assertTrue(zhStrings.contains("name=\"behavior_policy_title\""))
         assertTrue(zhStrings.contains("name=\"behavior_policy_subtitle\""))
+    }
+
+    @Test
+    fun completedRepliesHideUncertainFooterAndAvoidCannedToolPrefaces() {
+        val chatScreenSource = File("src/main/java/com/flowchat/app/presentation/chat/ChatScreen.kt").readText()
+        val panelSource = File("src/main/java/com/flowchat/app/presentation/chat/TaskStatusPanel.kt").readText()
+        val replyPolicySource = File("src/main/java/com/flowchat/app/domain/chat/ReplyPolicy.kt").readText()
+
+        val canRecoverStart = chatScreenSource.indexOf("val canRecover =")
+        val canRecoverEnd = chatScreenSource.indexOf("MessageList(", canRecoverStart)
+        val canRecoverBlock = chatScreenSource.substring(canRecoverStart, canRecoverEnd)
+        assertFalse(canRecoverBlock.contains("state.taskRecovery"))
+
+        val recoveryActionsStart = panelSource.indexOf("internal fun ChatRecoveryActions(")
+        val recoveryActionsEnd = panelSource.indexOf("internal data class TaskStatusActions", recoveryActionsStart)
+        val recoveryActionsBlock = panelSource.substring(recoveryActionsStart, recoveryActionsEnd)
+        assertFalse(recoveryActionsBlock.contains("R.string.task_status_uncertain"))
+
+        assertFalse(replyPolicySource.contains("fun toolPreface"))
+        assertFalse(replyPolicySource.contains("fun contextPreparation"))
+        assertFalse(replyPolicySource.contains("正在运行命令，结果会在完成后汇总"))
+    }
+
+    @Test
+    fun appSettingsDisplaysAboutVersionRowWithTranslations() {
+        val source = File("src/main/java/com/flowchat/app/presentation/chat/ChatScreen.kt").readText()
+        val settings = source.substring(source.indexOf("internal fun AppSettingsScreen("), source.indexOf("internal fun DeviceAssistantScreen("))
+        val strings = File("src/main/res/values/strings.xml").readText()
+        val zhStrings = File("src/main/res/values-zh-rCN/strings.xml").readText()
+
+        assertTrue(settings.contains("R.string.settings_about"))
+        assertTrue(settings.contains("R.string.settings_about_version"))
+        assertTrue(settings.contains("BuildConfig.VERSION_NAME"))
+        assertTrue(settings.contains("BuildConfig.VERSION_CODE"))
+        assertTrue(strings.contains("name=\"settings_about\""))
+        assertTrue(strings.contains("name=\"settings_about_version\""))
+        assertTrue(zhStrings.contains("name=\"settings_about\""))
+        assertTrue(zhStrings.contains("name=\"settings_about_version\""))
     }
 }
 

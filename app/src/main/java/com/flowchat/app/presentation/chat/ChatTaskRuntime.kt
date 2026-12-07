@@ -1862,8 +1862,6 @@ class ChatTaskRuntime @Inject constructor(
                         windows + (conversation.id to snapshot.copy(usage = snapshot.usage.copy(isCompacting = true)))
                     } ?: windows
                 }
-                chatRepository.updateMessage(assistant.id, ReplyPolicy.contextPreparation(chinese), MessageStatus.Streaming,
-                    replyPhase = ReplyPhase.Commentary)
             }
             var appliedCheckpointBoundary: String? = null
             val taskImages = imageAttachmentStore?.loadRecent(history).orEmpty()
@@ -2095,8 +2093,7 @@ class ChatTaskRuntime @Inject constructor(
                         ensureVisibleAssistantSegmentBeforeToolCall(
                             assistantId = assistant.id,
                             content = toolPreface,
-                            reasoningContent = reasoningContent,
-                            fallback = if (toolRounds == 0) ReplyPolicy.toolPreface(response.toolCalls, chinese) else ""
+                            reasoningContent = reasoningContent
                         )
                         val toolResultMessages = executeToolCalls(
                             calls = response.toolCalls,
@@ -3207,13 +3204,11 @@ class ChatTaskRuntime @Inject constructor(
     private suspend fun ensureVisibleAssistantSegmentBeforeToolCall(
         assistantId: String,
         content: String,
-        reasoningContent: String,
-        fallback: String = ""
+        reasoningContent: String
     ) {
-        val visibleContent = content.ifBlank { fallback }
         chatRepository.updateMessage(
             assistantId,
-            visibleContent,
+            content,
             MessageStatus.Complete,
             reasoningContent,
             replyPhase = ReplyPhase.Commentary

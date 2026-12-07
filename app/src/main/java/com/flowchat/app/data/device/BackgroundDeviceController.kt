@@ -201,7 +201,7 @@ internal class BackgroundDeviceController(
         val matchesSeen = if (editorAction) {
             snapshots.matchesEditorAction(screenId, current, index)
         } else {
-            snapshots.matches(screenId, current, index.takeUnless { scrollIndex != null || fullSnapshot })
+            snapshots.matches(screenId, current, index.takeUnless { fullSnapshot })
         }
         if (!matchesSeen) return@action observeLocked(lease, task).copy(success = false,
             errorCode = "stale_screen", summary = "The background control changed. Select it again using this fresh screen_id.",
@@ -211,7 +211,7 @@ internal class BackgroundDeviceController(
         val checked = observeLocked(lease, task, selector = selector, scope = scope)
         val screen = checked.screen
         val dispatchValid = checked.success && screen != null && when {
-            fullSnapshot || scrollIndex != null -> current.hasSameUi(screen)
+            fullSnapshot -> current.hasSameUi(screen)
             editorAction -> snapshots.matchesEditorSnapshot(current, screen, index, editorVolatileFilter)
             else -> DeviceSnapshotGuard.matchesSnapshot(current, screen, index)
         }

@@ -262,7 +262,11 @@ class FlowChatAccessibilityService : AccessibilityService() {
             current.geometry != expected.geometry || current.interactionContext != expected.interactionContext ||
             !current.hasSameObservationScope(expected) ||
             (index != null && (expected.elements.singleOrNull { it.index == index } == null ||
-                expected.elements.singleOrNull { it.index == index } != current.elements.singleOrNull { it.index == index })))
+                expected.elements.singleOrNull { it.index == index }?.let { expectedTarget ->
+                    current.elements.singleOrNull { it.index == index }?.let { currentTarget ->
+                        DeviceScreenSnapshot.isSameTargetIgnoringVolatileMedia(expectedTarget, currentTarget)
+                    }
+                } != true)))
             throw DeviceDispatchRejected("stale_screen")
         if (current.interactionContext?.complete != true) throw DeviceDispatchRejected("ui_context_unavailable")
         return current
@@ -586,7 +590,6 @@ class FlowChatAccessibilityService : AccessibilityService() {
         requireReleasedTouch()
         checkSafety()
         val screen = revalidateInteraction(expected, index)
-        if (!screen.hasSameUi(expected)) throw DeviceDispatchRejected("stale_screen")
         val target = screen.elements.single { it.index == index }
         if (!target.scrollable || !target.enabled || direction.actionName !in target.supportedActions)
             throw DeviceDispatchRejected("ui_scroll_unsupported")
@@ -699,7 +702,8 @@ class FlowChatAccessibilityService : AccessibilityService() {
             val screen = revalidateInteraction(expected ?: throw DeviceDispatchRejected("stale_screen"))
             val coordinates = screen.interactionContext?.swipe(screen, direction, distancePercent)
                 ?: throw DeviceDispatchRejected("ui_action_region_unavailable")
-            swipePath(coordinates, 350, screen, checkCanAct).accepted
+            swipePath(coordinates, 350, screen, checkCanAct,
+                com.flowchat.app.domain.device.DeviceScrollRequest(direction, distancePercent)).accepted
         }
 
     internal suspend fun moveCalendarTimeWheel(expected: DeviceScreenSnapshot, index: Int, steps: Int,

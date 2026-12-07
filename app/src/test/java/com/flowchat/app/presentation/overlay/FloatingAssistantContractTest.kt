@@ -134,6 +134,42 @@ class FloatingAssistantContractTest {
         assertTrue(service.contains("private const val FloatingCapsuleHeightDp = 52"))
         assertTrue(service.contains("private val FloatingCapsuleShape = CircleShape"))
     }
+
+    @Test
+    fun collapsedDockedOrbFillsOverlayWindowWithoutIndependentComposeTrim() {
+        val service = File(
+            "src/main/java/com/flowchat/app/presentation/overlay/FloatingAssistantService.kt"
+        ).readText().replace("\r\n", "\n")
+
+        val overlayStart = service.indexOf("private fun FloatingAssistantOverlay(")
+        val overlayEnd = service.indexOf("private fun FloatingAssistantBubble(", overlayStart)
+        val overlay = service.substring(overlayStart, overlayEnd)
+        assertFalse(overlay.contains("dockWindowTrimmed"))
+        assertTrue(overlay.contains("modifier = if (expanded) Modifier else Modifier.fillMaxSize()"))
+
+        val bubbleStart = service.indexOf("private fun FloatingAssistantBubble(")
+        val bubbleEnd = service.indexOf("internal fun ExpandedAssistantPanel(", bubbleStart)
+        val bubble = service.substring(bubbleStart, bubbleEnd)
+        assertFalse(bubble.contains("dockWindowTrimmed"))
+        assertTrue(bubble.contains("modifier = Modifier.fillMaxSize()"))
+        assertTrue(bubble.contains("if (dockEdge == FloatingDockEdge.Left) Alignment.CenterStart else Alignment.CenterEnd"))
+
+        val updateStart = service.indexOf("private fun updateOverlayWindows()")
+        val updateEnd = service.indexOf("private fun passThroughAlpha()", updateStart)
+        val updateBlock = service.substring(updateStart, updateEnd)
+        assertTrue(updateBlock.contains("FrameLayout.LayoutParams.MATCH_PARENT"))
+        assertTrue(updateBlock.contains("Gravity.END"))
+        assertFalse(updateBlock.contains("FloatingDockedTabWidthDp"))
+
+        assertFalse(service.contains("dockWindowTrimmed"))
+        assertFalse(service.contains("dockTrimJob"))
+        assertFalse(service.contains("swapDockedWindowGeometry"))
+
+        val dockStart = service.indexOf("private fun enterIdleDock()")
+        val dockEnd = service.indexOf("private fun wakeFromDock(", dockStart)
+        val dockBlock = service.substring(dockStart, dockEnd)
+        assertTrue(dockBlock.contains("animateAnchorX(fromX = anchorX, toX = flushX, durationMillis = FloatingDockMorphDurationMillis)"))
+    }
 }
 
 @RunWith(RobolectricTestRunner::class)

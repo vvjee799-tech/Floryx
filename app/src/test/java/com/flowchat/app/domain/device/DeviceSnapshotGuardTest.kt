@@ -244,4 +244,45 @@ class DeviceSnapshotGuardTest {
         guard.remember(s3.copy(screenId = "s4", elements = s3.elements.dropLast(1) + status.copy(index = 4, text = "已提交")))
         assertFalse(guard.matchesEditorAction("s2", s3, 1))
     }
+
+    @Test fun livePlaybackTelemetryToleratesSettledChecksAndScrollContextWhileRejectingRealChanges() {
+        val listBounds = DeviceBounds(0, 0, 600, 1000)
+        val pager = DeviceUiElement(0, "androidx.viewpager.widget.ViewPager", null, null, "pager", listBounds,
+            clickable = false, editable = false, scrollable = true, enabled = true, nodePath = "0/0")
+        val caption = DeviceUiElement(1, "android.widget.TextView", "视频标题", null, "caption",
+            DeviceBounds(20, 700, 500, 780), clickable = true, editable = false, scrollable = false, enabled = true, parentIndex = 0, nodePath = "0/0/0")
+        val clock = DeviceUiElement(2, "android.widget.TextView", "00:05 / 00:30", null, "clock",
+            DeviceBounds(20, 820, 160, 860), clickable = false, editable = false, scrollable = false, enabled = true, parentIndex = 0, nodePath = "0/0/1")
+        val likes = DeviceUiElement(3, "android.widget.TextView", "68.9万", null, "likes",
+            DeviceBounds(500, 500, 580, 560), clickable = true, editable = false, scrollable = false, enabled = true, parentIndex = 0, nodePath = "0/0/2")
+        val seek = DeviceUiElement(4, "android.widget.SeekBar", "00:05", null, "seek",
+            DeviceBounds(0, 960, 600, 990), clickable = false, editable = false, scrollable = false, enabled = true,
+            range = DeviceRangeInfo(0, 0f, 100f, 16f), parentIndex = 0, nodePath = "0/0/3")
+        val screen1 = DeviceScreenSnapshot("com.ss.android.ugc.aweme", "MainActivity",
+            listOf(pager, caption, clock, likes, seek), screenId = "s1", windowId = 1,
+            geometry = DeviceScreenGeometry(listBounds, 600, 1000, 0),
+            interactionContext = DeviceInteractionContext(listOf(DeviceWindowRegion(1, DeviceWindowKind.Application, 0, listBounds, listOf(listBounds), true, true))))
+        val screen2 = screen1.copy(screenId = "s2", elements = listOf(
+            pager,
+            caption.copy(bounds = DeviceBounds(20, 701, 500, 781)),
+            clock.copy(text = "00:06 / 00:30"),
+            likes.copy(text = "69.0万"),
+            seek.copy(text = "00:06", range = DeviceRangeInfo(0, 0f, 100f, 20f))
+        ))
+
+        assertTrue(screen1.hasSameSettledUi(screen2))
+        val scrolled = screen1.copy(elements = listOf(pager, caption.copy(bounds = DeviceBounds(20, 400, 500, 480)), clock, likes, seek))
+        assertFalse(screen1.hasSameSettledUi(scrolled))
+        val editedCaption = screen1.copy(elements = listOf(pager, caption.copy(text = "下一条视频"), clock, likes, seek))
+        assertFalse(screen1.hasSameSettledUi(editedCaption))
+
+        val guard = DeviceSnapshotGuard().apply { remember(screen1) }
+        assertTrue(guard.matches("s1", screen2, targetIndex = 3))
+        assertFalse(guard.matches("s1", screen2.copy(elements = listOf(pager, caption, clock, likes.copy(text = "取消赞"), seek)), targetIndex = 3))
+
+        val swipeReq = DeviceScrollRequest(DeviceSwipeDirection.Up, 65)
+        assertTrue(DeviceAdaptiveScroll.sameScrollContext(screen1, screen2, swipeReq))
+        assertFalse(DeviceAdaptiveScroll.sameScrollContext(screen1, screen2.copy(windowId = 2), swipeReq))
+        assertFalse(DeviceAdaptiveScroll.sameScrollContext(screen1, screen2.copy(sensitive = true), swipeReq))
+    }
 }

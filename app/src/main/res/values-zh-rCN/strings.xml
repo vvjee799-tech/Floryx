@@ -376,6 +376,8 @@
     <string name="device_task_end">结束任务</string>
     <string name="settings_capabilities">助手能力</string>
     <string name="settings_preferences">偏好</string>
+    <string name="settings_about">关于</string>
+    <string name="settings_about_version">v%1$s (%2$d)</string>
     <string name="memory_count">%1$d 条</string>
     <string name="provider_quick_setup">添加服务商</string>
     <string name="provider_quick_setup_hint">选择服务商，配置 API 密钥即可使用。</string>

@@ -81,7 +81,7 @@ internal class AdaptiveScrollController(private val now: () -> Long) {
             // A minimum duration plus distance-sensitive speed avoids flicking short rows out of view.
             duration = request.durationMillis ?: (fingerPixels / .8).roundToInt().coerceIn(220, 900)
             val needsPixels = DeviceAdaptiveScroll.descendants(before, area.container).count { !it.scrollable && it.displayText.isNotBlank() } < 3
-            val oldImage = if (needsPixels) capture().takeIf { it.success && it.screen?.hasSameUi(before) == true }?.screenImage else null
+            val oldImage = if (needsPixels) capture().takeIf { it.success && it.screen?.hasSameSettledUi(before) == true }?.screenImage else null
             check()
             val movement = try { dispatch(before, path, duration) }
             catch (error: DeviceDispatchRejected) {
@@ -123,7 +123,7 @@ internal class AdaptiveScrollController(private val now: () -> Long) {
             }
             if ((motion == null || motion?.contentPixels == 0) && oldImage != null && observed.second) {
                 val imageResult = capture()
-                if (imageResult.success && imageResult.screen?.hasSameUi(after) == true && imageResult.screenImage != null) {
+                if (imageResult.success && imageResult.screen?.hasSameSettledUi(after) == true && imageResult.screenImage != null) {
                     lastResult = imageResult
                     val pixels = withContext(Dispatchers.Default) { ScrollImageMotionEstimator.measure(oldImage, imageResult.screenImage, area.bounds, request.vertical) }
                     if (pixels != null) motion = pixels
@@ -179,7 +179,7 @@ internal class AdaptiveScrollController(private val now: () -> Long) {
         while (now() - started < 2_200) {
             delay(90); currentCoroutineContext().ensureActive(); check()
             val current = read()
-            if (current == null || previous?.hasSameUi(current) != true) stableSince = now()
+            if (current == null || previous?.hasSameSettledUi(current) != true) stableSince = now()
             previous = current
             if (current != null && (current.sensitive || !sameWindow(baseline, current))) return current to false
             if (current != null && now() - stableSince >= 240) return current to true

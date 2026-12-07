@@ -678,7 +678,7 @@ fun ChatScreen(
                         startLabel = stringResource(R.string.new_chat),
                         appAppearance = appAppearance)
                 } else {
-                    val canRecover = !state.isStreaming && (state.taskRecovery != null || state.taskBudgetPaused ||
+                    val canRecover = !state.isStreaming && (state.taskBudgetPaused ||
                         state.deviceTaskPaused || state.interruptedTask && state.taskStopReason != "ended_by_user")
                     MessageList(messages = state.messages, assistantAvatarPath = state.currentConversation?.assistantAvatarPath,
                         userAvatarPath = userAvatarPath, showAvatars = state.currentConversation?.showAvatars == true,
@@ -1041,6 +1041,15 @@ internal fun AppSettingsScreen(
                 SettingsRow(title = stringResource(R.string.appearance_and_language),
                     trailingText = "${stringResource(appAppearance.labelRes())} · ${stringResource(currentLanguage.labelRes())}",
                     onClick = { showAppearanceDialog = true })
+                SettingsInfoRow(
+                    title = stringResource(R.string.settings_about),
+                    trailingText = stringResource(
+                        R.string.settings_about_version,
+                        BuildConfig.VERSION_NAME,
+                        BuildConfig.VERSION_CODE
+                    ),
+                    modifier = Modifier.testTag("settings_about")
+                )
             }
             Spacer(Modifier.height(18.dp))
         }
@@ -1508,6 +1517,33 @@ private fun SettingsRow(title: String, trailingText: String? = null, onClick: ()
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 120.dp))
         Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun SettingsInfoRow(title: String, trailingText: String, modifier: Modifier = Modifier) {
+    val stackValue = LocalDensity.current.fontScale > 1.3f
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (stackValue) Text(
+                trailingText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (!stackValue) Text(
+            trailingText,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 160.dp)
+        )
     }
 }
 

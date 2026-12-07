@@ -1112,7 +1112,7 @@ class ChatTaskRuntimeTest {
         assertEquals(8, client.requests.size)
         assertTrue(client.requests.last().tools.isEmpty())
         assertTrue(viewModel.uiState.value.messages.any { it.content == "页面没有变化，已停止重试。" && it.status == MessageStatus.Complete })
-        assertEquals(1, viewModel.uiState.value.messages.count { it.role == MessageRole.Assistant && it.content == "I’ll inspect the current screen before the next step." })
+        assertTrue(viewModel.uiState.value.messages.none { it.role == MessageRole.Assistant && it.content == "I’ll inspect the current screen before the next step." })
         collection.cancel()
     }
 
@@ -4248,6 +4248,27 @@ class ChatTaskRuntimeTest {
         assertEquals(80, vm.uiState.value.messages.size)
         assertTrue(vm.uiState.value.interruptedTask)
         collection.cancel()
+    }
+
+    @Test fun toolCallsWithoutModelProseDoNotInjectCannedSystemPreface() = runTest(dispatcher) {
+        val call = ChatToolCall("t1", AgentToolDefinitions.DeviceTimeToolName, "{}")
+        val client = FakeChatCompletionClient(listOf(
+            listOf(ChatDelta.ToolCalls(listOf(call))),
+            listOf(ChatDelta.Content("现在是下午四点。"), ChatDelta.Done)
+        ))
+        val fixture = deviceQueueFixture(client)
+        backgroundScope.launch { fixture.runtime.uiState.collect {} }
+        advanceUntilIdle()
+        fixture.runtime.selectConversation(fixture.a.id)
+        fixture.runtime.updateInput("现在几点")
+        fixture.runtime.send()
+        advanceUntilIdle()
+
+        val assistantMessages = fixture.repository.getMessages(fixture.a.id)
+            .filter { it.role == MessageRole.Assistant }
+        assertTrue(assistantMessages.none { it.content.contains("先查看手机当前时间") || it.content.contains("正在运行命令") })
+        assertEquals("", assistantMessages.first().content)
+        assertEquals("现在是下午四点。", assistantMessages.last().content)
     }
 
     private class RecoveryEffectAdapter(private val originalResolution: TaskEffectResolution) : TaskEffectAdapter {

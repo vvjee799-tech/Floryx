@@ -254,7 +254,9 @@ class DeviceSnapshotGuard {
                         previous.windowId == current.windowId &&
                         previous.geometry == current.geometry &&
                         previous.interactionContext == current.interactionContext && previous.hasSameObservationScope(current) &&
-                        oldTarget != null && oldTarget == current.elements.firstOrNull { it.index == targetIndex }
+                        oldTarget != null && current.elements.firstOrNull { it.index == targetIndex }?.let {
+                            DeviceScreenSnapshot.isSameTargetIgnoringVolatileMedia(oldTarget, it)
+                        } == true
                 }
 
         private fun windowKey(screen: DeviceScreenSnapshot): String =

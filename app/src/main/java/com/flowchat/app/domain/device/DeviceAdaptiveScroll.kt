@@ -316,14 +316,23 @@ object DeviceAdaptiveScroll {
     }
 
     fun sameScrollContext(previous: DeviceScreenSnapshot, current: DeviceScreenSnapshot, request: DeviceScrollRequest): Boolean {
-        val index = request.containerIndex ?: return previous.hasSameUi(current)
         if (previous.sensitive || current.sensitive || previous.observationErrorCode != null || current.observationErrorCode != null ||
             previous.packageName != current.packageName || previous.activityName != current.activityName ||
             previous.windowId != current.windowId || previous.geometry != current.geometry ||
             previous.interactionContext != current.interactionContext || !previous.hasSameObservationScope(current)) return false
+        val index = request.containerIndex
+        if (index == null) {
+            val oldArea = area(previous, request) ?: return false
+            val newArea = area(current, request, oldArea.container) ?: return false
+            if (oldArea.container?.bounds != newArea.container?.bounds) return false
+            if (oldArea.bounds != newArea.bounds) return false
+            val selector = request.target ?: return true
+            val oldMatches = descendants(previous, oldArea.container).filter(selector::matches)
+            return oldMatches.isEmpty() || descendants(current, newArea.container).filter(selector::matches) == oldMatches
+        }
         val oldContainer = previous.elements.firstOrNull { it.index == index && it.scrollable && it.enabled } ?: return false
         val newContainer = current.elements.firstOrNull { it.index == index && it.scrollable && it.enabled } ?: return false
-        if (oldContainer != newContainer) return false
+        if (!DeviceScreenSnapshot.isSameTargetIgnoringVolatileMedia(oldContainer, newContainer)) return false
         val selector = request.target ?: return true
         val oldMatches = descendants(previous, oldContainer).filter(selector::matches)
         return oldMatches.isEmpty() || descendants(current, newContainer).filter(selector::matches) == oldMatches

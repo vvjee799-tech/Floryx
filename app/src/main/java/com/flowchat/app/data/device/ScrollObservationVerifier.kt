@@ -32,7 +32,28 @@ internal object ScrollObservationVerifier {
             val container = DeviceAdaptiveScroll.resolveContainer(screen, target)?.takeIf { it.bounds == target.bounds && it.enabled }
                 ?: return null
             return DeviceAdaptiveScroll.descendants(screen, container).filter { it.index != container.index }
-                .map { it.copy(index = 0, parentIndex = null) }
+                .filterNot { element ->
+                    !element.editable && !element.scrollable && !element.clickable && !element.password &&
+                        (DeviceScreenSnapshot.isProgressIndicator(element) ||
+                            DeviceScreenSnapshot.normalizeVolatileText(element.displayText).let {
+                                it.isBlank() || it == "<clock>" || it == "<counter>"
+                            })
+                }
+                .map { element ->
+                    val normalizedText = if (element.editable || element.password) element.text
+                    else if (DeviceScreenSnapshot.isProgressIndicator(element)) null
+                    else element.text?.let(DeviceScreenSnapshot::normalizeVolatileText)
+                    val normalizedDesc = if (element.editable || element.password) element.contentDescription
+                    else if (DeviceScreenSnapshot.isProgressIndicator(element)) null
+                    else element.contentDescription?.let(DeviceScreenSnapshot::normalizeVolatileText)
+                    element.copy(
+                        index = 0,
+                        parentIndex = null,
+                        text = normalizedText,
+                        contentDescription = normalizedDesc,
+                        range = if (DeviceScreenSnapshot.isProgressIndicator(element)) null else element.range
+                    )
+                }
         }
         val original = contents(before) ?: return unknown()
         // Sparse/custom-drawn surfaces need visual evidence; equal accessibility trees do not establish their current content.

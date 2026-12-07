@@ -2,6 +2,21 @@
 
 本项目遵循[语义化版本规范](https://semver.org/lang/zh-CN/)。
 
+## [1.1.1] - 2026-12-07
+
+修复右侧悬浮球进入闲置靠边时的外弹闪烁问题，并在设置页新增版本信息展示；同步优化聊天列表滚动体验、设备自动化自适应滚动与观测校验，并精简助手回复策略。
+
+### 新增与优化 (Added & Improved)
+
+- **设置页「关于」版本信息**：在设置页面偏好分组底部新增「关于」信息行，直接显示当前应用版本号与构建号（`v1.1.1 (4)`）。
+- **聊天列表滚动与键盘适配**：优化 [MessageList.kt](app/src/main/java/com/flowchat/app/presentation/chat/MessageList.kt) 滚动锚定与输入法弹出高度联动逻辑，并新增 `MessageListScrollTest` 覆盖。
+- **回复策略精简**：移除 [ReplyPolicy.kt](app/src/main/java/com/flowchat/app/domain/chat/ReplyPolicy.kt) 中机械化的工具调用前导提示模板，使回复表达更自然。
+
+### 修复与强化 (Fixed & Hardened)
+
+- **修复右侧悬浮球闲置靠边外弹问题**：移除 [FloatingAssistantService.kt](app/src/main/java/com/flowchat/app/presentation/overlay/FloatingAssistantService.kt) 中闲置贴边后的窗口缩窄切换，折叠态窗口固定保持 `52dp` 仅做视觉形变，彻底消除右侧窗口缩窄与原点位移不同步导致的往外弹跳与闪烁。
+- **设备自动化滚动与屏幕观测增强**：强化 `AdaptiveScrollController`、`ScreenReadinessWaiter`、`ScrollObservationVerifier` 与 `DeviceSnapshotGuard` 对屏幕就绪等待、自适应滚动与快照防误判的处理。
+
 ## [1.1.0] - 2026-12-07
 
 围绕「花息」品牌视觉统一思考与交互动效，重塑正圆与边缘自动吸附/闲置内嵌悬浮球交互；大幅压低新会话初始上下文占用，新增按需行为规范开关与「完全权限」无限制执行模式，并强化工作区写入保护、系统备份隐私边界、任务恢复守卫与语音桥接体验。

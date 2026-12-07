@@ -79,4 +79,26 @@ class SemanticScrollVerifierTest {
             read = { moved(1200L + ++reads * 100, "Moving $reads") }, check = {}, requireStableResult = true)
         assertEquals(2, reads); assertEquals(DeviceActionOutcome.Unverified, moving.actionOutcome)
     }
+
+    @Test fun livePlaybackTelemetryInContainerDoesNotPreventSettledProgress() = runBlocking {
+        val seekBefore = DeviceUiElement(4, "android.widget.SeekBar", "00:01", null, "id/seek",
+            DeviceBounds(0, 820, 500, 860), false, false, false, true,
+            range = DeviceRangeInfo(0, 0f, 100f, 5f), parentIndex = 0, nodePath = "root/body/4")
+        val mediaBefore = before.copy(elements = before.elements + seekBefore)
+        var tick = 1
+        fun movedMedia(time: Long): DeviceToolResult {
+            tick++
+            return observed(mediaBefore.copy(capturedAt = time, elements = mediaBefore.elements.map {
+                when (it.index) {
+                    3 -> it.copy(text = "Next Video Caption")
+                    4 -> it.copy(text = "00:0$tick", range = DeviceRangeInfo(0, 0f, 100f, tick * 10f))
+                    else -> it
+                }
+            }))
+        }
+        val result = ScrollObservationVerifier.complete(mediaBefore, movedMedia(1100), 0, "Dispatched", true,
+            read = { movedMedia(1200L + tick * 100L) }, check = {}, requireStableResult = true)
+        assertEquals(DeviceActionOutcome.ProgressObserved, result.actionOutcome)
+        assertTrue(result.success)
+    }
 }

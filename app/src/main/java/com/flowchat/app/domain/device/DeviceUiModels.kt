@@ -146,6 +146,57 @@ data class DeviceScreenSnapshot(
     fun hasSameUi(other: DeviceScreenSnapshot): Boolean =
         hasSameActionContent(other) && interactionContext == other.interactionContext
 
+    /** Tolerates live playback clocks, counters, progress bars, and tiny animation jitter on settled screens. */
+    fun hasSameSettledUi(other: DeviceScreenSnapshot): Boolean {
+        if (packageName != other.packageName || activityName != other.activityName ||
+            sensitive != other.sensitive || truncated != other.truncated ||
+            windowId != other.windowId || geometry != other.geometry ||
+            !hasSameObservationScope(other) || searchComplete != other.searchComplete ||
+            interactionContext != other.interactionContext) {
+            return false
+        }
+        if (elements == other.elements) return true
+
+        fun isVolatileDecorative(element: DeviceUiElement): Boolean =
+            !element.editable && !element.scrollable && !element.clickable && !element.password &&
+                (isProgressIndicator(element) || normalizeVolatileText(element.displayText).let {
+                    it.isBlank() || it == "<clock>" || it == "<counter>"
+                })
+
+        val stableThis = elements.filterNot(::isVolatileDecorative)
+        val stableOther = other.elements.filterNot(::isVolatileDecorative)
+        if (stableThis.size != stableOther.size) return false
+
+        for (i in stableThis.indices) {
+            val a = stableThis[i]
+            val b = stableOther[i]
+            if (a.className != b.className || a.resourceId != b.resourceId || a.nodePath != b.nodePath ||
+                a.clickable != b.clickable || a.editable != b.editable || a.scrollable != b.scrollable ||
+                a.enabled != b.enabled || a.password != b.password || a.checked != b.checked ||
+                a.selected != b.selected || a.focused != b.focused || a.editorActionLabel != b.editorActionLabel) {
+                return false
+            }
+            if (a.editable) {
+                if (a.text != b.text || a.textSelectionStart != b.textSelectionStart ||
+                    a.textSelectionEnd != b.textSelectionEnd || a.bounds != b.bounds) {
+                    return false
+                }
+            } else {
+                val boundsClose = kotlin.math.abs(a.bounds.left - b.bounds.left) <= 4 &&
+                    kotlin.math.abs(a.bounds.top - b.bounds.top) <= 4 &&
+                    kotlin.math.abs(a.bounds.right - b.bounds.right) <= 4 &&
+                    kotlin.math.abs(a.bounds.bottom - b.bounds.bottom) <= 4
+                if (!boundsClose) return false
+                if (isProgressIndicator(a) && isProgressIndicator(b)) continue
+                if (normalizeVolatileText(a.text) != normalizeVolatileText(b.text) ||
+                    normalizeVolatileText(a.contentDescription) != normalizeVolatileText(b.contentDescription)) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
     /** Ignore animation bounds, playback clocks and counters when checking task progress. */
     fun progressKey(): String = buildString {
         append(packageName).append('|').append(activityName).append('|').append(sensitive)
@@ -233,10 +284,42 @@ data class DeviceScreenSnapshot(
     internal companion object {
         const val MaxElementsForModel = 160
         private val ClockRegex = Regex("\\d{1,2}:\\d{2}(?::\\d{2})?(?:\\s*/\\s*\\d{1,2}:\\d{2}(?::\\d{2})?)?")
+        private val InlineClockRegex = Regex("\\d{1,2}:\\d{2}(?::\\d{2})?")
         private val CounterRegex = Regex("[\\d.,]+[万亿kKwWmM%]?")
 
         fun isLiveClockText(text: String): Boolean = text.trim().matches(ClockRegex)
         fun isLiveCounterText(text: String): Boolean = text.trim().matches(CounterRegex)
+
+        fun normalizeVolatileText(text: String?): String {
+            val trimmed = text.orEmpty().trim()
+            if (trimmed.isBlank()) return ""
+            if (isLiveCounterText(trimmed)) return "<counter>"
+            val replaced = InlineClockRegex.replace(trimmed, "<clock>")
+            val stripped = replaced.replace("<clock>", "").replace("/", "").trim()
+            return if (stripped.isEmpty() && replaced.contains("<clock>")) "<clock>" else replaced
+        }
+
+        fun isProgressIndicator(element: DeviceUiElement): Boolean =
+            !element.editable && (element.range != null ||
+                element.className.endsWith("SeekBar") ||
+                element.className.endsWith("ProgressBar"))
+
+        fun isSameTargetIgnoringVolatileMedia(a: DeviceUiElement, b: DeviceUiElement): Boolean {
+            if (a == b) return true
+            if (a.editable || b.editable || a.password || b.password) return false
+            if (a.index != b.index || a.className != b.className || a.resourceId != b.resourceId ||
+                a.bounds != b.bounds || a.clickable != b.clickable || a.scrollable != b.scrollable ||
+                a.enabled != b.enabled || a.checked != b.checked || a.selected != b.selected ||
+                a.focused != b.focused || a.parentIndex != b.parentIndex || a.depth != b.depth ||
+                a.supportedActions != b.supportedActions || a.collection != b.collection ||
+                a.collectionItem != b.collectionItem || a.editorActionLabel != b.editorActionLabel ||
+                a.nodePath != b.nodePath || a.granularScrolling != b.granularScrolling) {
+                return false
+            }
+            if (isProgressIndicator(a) && isProgressIndicator(b)) return true
+            return normalizeVolatileText(a.text) == normalizeVolatileText(b.text) &&
+                normalizeVolatileText(a.contentDescription) == normalizeVolatileText(b.contentDescription)
+        }
     }
 }
 

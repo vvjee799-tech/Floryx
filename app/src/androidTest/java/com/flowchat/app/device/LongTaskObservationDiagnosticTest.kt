@@ -316,7 +316,7 @@ class LongTaskObservationDiagnosticTest {
             assertEquals(0, model.rejections)
             assertEquals(Done, final.content)
             assertEquals(8, tools)
-            assertTrue("Compaction should not leave a blank assistant placeholder", model.compactionProgressSeen)
+            assertTrue("Compaction should keep streaming assistant placeholder without canned prose", model.compactionProgressSeen)
             if (repair || truncated) assertTrue(model.summaries >= 2)
             else assertTrue("Eight synthetic steps must not repeatedly summarize: ${model.summaries}", model.summaries <= 2)
         } finally {
@@ -382,7 +382,7 @@ class LongTaskObservationDiagnosticTest {
                         val event = if (summary) {
                             summaries++
                             runBlocking { repository?.getMessages(owner)?.lastOrNull { it.role == MessageRole.Assistant } }?.let {
-                                if (it.content == ReplyPolicy.contextPreparation(true) && it.status == MessageStatus.Streaming) compactionProgressSeen = true
+                                if (it.status == MessageStatus.Streaming && it.content.isEmpty()) compactionProgressSeen = true
                             }
                             val source = Json.parseToJsonElement(messages.last()["content"]!!.jsonPrimitive.content).jsonObject
                             val previous = source["previous_checkpoint"]?.let { CheckpointCodec.json.decodeFromJsonElement<TaskCheckpoint>(it) }

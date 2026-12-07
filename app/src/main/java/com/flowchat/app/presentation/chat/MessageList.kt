@@ -28,6 +28,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -48,6 +49,31 @@ private const val BottomMessageAnchorKey = "bottom-message-anchor"
 private class ViewportHeightTracker {
     var lastMaxHeight: Int = -1
     var previousReadingHeight: Int = 0
+    var previousImeBottom: Int = 0
+}
+
+internal data class VisibleMessageLayout(val index: Int, val offset: Int, val size: Int)
+
+internal fun resolveKeyboardShrinkSnapIndex(
+    followLatest: Boolean,
+    isScrollInProgress: Boolean,
+    previousHeight: Int,
+    newHeight: Int,
+    previousImeBottom: Int,
+    currentImeBottom: Int,
+    visibleMessages: List<VisibleMessageLayout>
+): Int? {
+    if (followLatest || isScrollInProgress) return null
+    if (currentImeBottom <= previousImeBottom) return null
+    if (previousHeight <= 0 || newHeight !in 1 until previousHeight) return null
+    val firstMessage = visibleMessages.firstOrNull() ?: return null
+    val anyItemCleanlyVisible = visibleMessages.any { item ->
+        item.offset >= 0 && item.offset + item.size <= newHeight
+    }
+    if (firstMessage.offset >= 0 || anyItemCleanlyVisible) return null
+    val target = visibleMessages.firstOrNull { it.offset >= 0 && it.size <= newHeight }
+        ?: firstMessage.takeIf { it.size <= newHeight }
+    return target?.index
 }
 
 @Composable
@@ -80,6 +106,7 @@ private fun ConversationMessageList(
     var followLatest by remember { mutableStateOf(true) }
     val viewportTracker = remember { ViewportHeightTracker() }
     var readingViewportHeight by remember { mutableIntStateOf(0) }
+    val currentImeBottom by rememberUpdatedState(WindowInsets.ime.getBottom(LocalDensity.current))
     val bottomAnchorIndex = displayMessages.size + (if (hasOlderMessages) 1 else 0) + (if (statusContent != null) 1 else 0)
     val currentBottomAnchorIndex by rememberUpdatedState(bottomAnchorIndex)
     val currentHasMessages by rememberUpdatedState(displayMessages.isNotEmpty())
@@ -121,20 +148,24 @@ private fun ConversationMessageList(
         val newHeight = readingViewportHeight
         if (newHeight <= 0) return@LaunchedEffect
         val prevHeight = viewportTracker.previousReadingHeight
+        val prevImeBottom = viewportTracker.previousImeBottom
         viewportTracker.previousReadingHeight = newHeight
+        viewportTracker.previousImeBottom = currentImeBottom
         // When a soft keyboard shrinks a short viewport, snap past a top-clipped bubble if no full message remains visible.
-        if (!followLatest && prevHeight > 0 && newHeight in 1 until prevHeight) {
-            val messageItems = listState.layoutInfo.visibleItemsInfo.filter { item ->
-                displayMessages.any { it.message.id == item.key }
-            }
-            val firstMessage = messageItems.firstOrNull()
-            val anyItemCleanlyVisible = messageItems.any { item ->
-                item.offset >= 0 && item.offset + item.size <= newHeight
-            }
-            if (firstMessage != null && firstMessage.offset < 0 && !anyItemCleanlyVisible) {
-                val target = messageItems.firstOrNull { it.offset >= 0 } ?: firstMessage
-                listState.requestScrollToItem(target.index, 0)
-            }
+        val visibleMessages = listState.layoutInfo.visibleItemsInfo
+            .filter { item -> displayMessages.any { it.message.id == item.key } }
+            .map { VisibleMessageLayout(it.index, it.offset, it.size) }
+        val snapIndex = resolveKeyboardShrinkSnapIndex(
+            followLatest = followLatest,
+            isScrollInProgress = listState.isScrollInProgress,
+            previousHeight = prevHeight,
+            newHeight = newHeight,
+            previousImeBottom = prevImeBottom,
+            currentImeBottom = currentImeBottom,
+            visibleMessages = visibleMessages
+        )
+        if (snapIndex != null) {
+            listState.requestScrollToItem(snapIndex, 0)
         }
     }
     LaunchedEffect(lastMessage?.id, lastMessage?.content, activeReasoning?.reasoningContent, followLatest, statusKey) {
@@ -174,6 +205,7 @@ private fun ConversationMessageList(
                         if (size.height != readingViewportHeight) readingViewportHeight = size.height
                     } else {
                         viewportTracker.previousReadingHeight = size.height
+                        viewportTracker.previousImeBottom = currentImeBottom
                     }
                 }
                 .nestedScroll(connection)
