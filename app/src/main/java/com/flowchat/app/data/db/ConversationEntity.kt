@@ -30,7 +30,8 @@ data class ConversationEntity(
     val contextCheckpoint: String? = null,
     val workspaceJson: String? = null,
     @ColumnInfo(defaultValue = "0") val isPinned: Boolean = false,
-    @ColumnInfo(defaultValue = "0") val isArchived: Boolean = false
+    @ColumnInfo(defaultValue = "0") val isArchived: Boolean = false,
+    @ColumnInfo(defaultValue = "NULL") val presetId: String? = null
 )
 
 fun ConversationEntity.toDomain(): Conversation = Conversation(
@@ -51,7 +52,8 @@ fun ConversationEntity.toDomain(): Conversation = Conversation(
     thinkingEffort = ThinkingEffort.fromStored(thinkingEffort),
     workspace = com.flowchat.app.domain.workspace.WorkspaceCodec.decode(workspaceJson),
     isPinned = isPinned,
-    isArchived = isArchived
+    isArchived = isArchived,
+    presetId = presetId
 )
 
 fun Conversation.toEntity(): ConversationEntity = ConversationEntity(
@@ -72,5 +74,6 @@ fun Conversation.toEntity(): ConversationEntity = ConversationEntity(
     thinkingEffort = thinkingEffort.wireValue,
     workspaceJson = com.flowchat.app.domain.workspace.WorkspaceCodec.encode(workspace),
     isPinned = isPinned,
-    isArchived = isArchived
+    isArchived = isArchived,
+    presetId = presetId
 )

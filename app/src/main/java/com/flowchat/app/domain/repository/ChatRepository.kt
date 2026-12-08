@@ -46,6 +46,8 @@ interface ChatRepository {
         thinkingEffort: com.flowchat.app.domain.model.ThinkingEffort = com.flowchat.app.domain.model.ThinkingEffort.Auto
     )
     suspend fun updateThinkingSettings(id: String, enabled: Boolean, effort: com.flowchat.app.domain.model.ThinkingEffort)
+    suspend fun updateConversationPresetId(id: String, presetId: String?) {}
+    suspend fun clearPresetReferences(presetId: String) {}
     suspend fun updateConversationModel(id: String, providerId: String, modelName: String)
     suspend fun updateConversationTitle(id: String, title: String)
     suspend fun appendMessage(

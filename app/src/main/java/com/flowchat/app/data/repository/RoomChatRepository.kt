@@ -124,6 +124,14 @@ class RoomChatRepository @Inject constructor(
         conversationDao.updateThinkingSettings(id, enabled, effort.wireValue, System.currentTimeMillis())
     }
 
+    override suspend fun updateConversationPresetId(id: String, presetId: String?) {
+        conversationDao.updatePresetId(id, presetId, System.currentTimeMillis())
+    }
+
+    override suspend fun clearPresetReferences(presetId: String) {
+        conversationDao.clearPresetReferences(presetId)
+    }
+
     override suspend fun updateConversationModel(id: String, providerId: String, modelName: String) {
         conversationDao.updateModel(id, providerId, modelName, System.currentTimeMillis())
     }

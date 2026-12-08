@@ -82,6 +82,7 @@ fun FlowChatRoot(
             }
             composable(Route.ConversationSettings) {
                 val state by chatViewModel.uiState.collectAsStateWithLifecycle()
+                val presets by chatViewModel.conversationPresets.collectAsStateWithLifecycle()
                 state.currentConversation?.let { conversation ->
                     ConversationSettingsScreen(
                         conversation = conversation,
@@ -89,7 +90,13 @@ fun FlowChatRoot(
                         onSave = { name, avatar, showAvatars, prompt, temperature, topP, maxTokens ->
                             chatViewModel.updateConversationSettings(name, avatar, showAvatars, prompt, temperature, topP, maxTokens)
                             navController.popBackStack()
-                        }
+                        },
+                        presets = presets,
+                        onPersistPresetId = chatViewModel::updateConversationPresetId,
+                        onSavePreset = chatViewModel::saveConversationPreset,
+                        onSetDefaultPreset = chatViewModel::setDefaultConversationPreset,
+                        onReorderPresets = chatViewModel::reorderConversationPresets,
+                        onDeletePreset = chatViewModel::deleteConversationPreset
                     )
                 }
             }

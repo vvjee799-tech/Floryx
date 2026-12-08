@@ -18,7 +18,6 @@
     <string name="other_task_confirmation">Another conversation is waiting for your confirmation.</string>
     <string name="review_task_confirmation">Review</string>
     <string name="app_name">Floryx</string>
-    <string name="splash_tagline">Let ideas bloom. Make things happen.</string>
     <string name="new_chat">New chat</string>
     <string name="conversations">Conversations</string>
     <string name="providers">Providers</string>
@@ -470,8 +469,7 @@
     <string name="floating_confirmation_reject">Decline</string>
     <string name="usage_title">Usage and balance</string>
     <string name="usage_enable">Show usage and balance</string>
-    <string name="behavior_policy_title">Behavior constraints</string>
-    <string name="behavior_policy_subtitle">Inject built-in reply and task discipline rules (uses extra context)</string>
+    <string name="behavior_policy_title">Clear built-in prompt</string>
     <string name="usage_setting_description">Show token usage and account balance. DeepSeek only for now.</string>
     <string name="usage_empty">No usage recorded</string>
     <string name="usage_unsupported">DeepSeek only</string>
@@ -720,4 +718,28 @@
     <string name="execution_permission_review_desc">Ask before sensitive actions</string>
     <string name="execution_permission_full">Full access</string>
     <string name="execution_permission_full_desc">No prompts, no step or stall limits</string>
+    <string name="conversation_presets">Presets</string>
+    <string name="conversation_presets_manage">Manage</string>
+    <string name="conversation_presets_empty">No presets yet. Tap Save to create one.</string>
+    <string name="save_conversation_settings_title">Save session settings</string>
+    <string name="save_as_preset">Save as preset</string>
+    <string name="save_only">Save only</string>
+    <string name="preset_name">Preset name</string>
+    <string name="preset_name_hint">e.g. Code review partner</string>
+    <string name="preset_save_mode_new">Save as new</string>
+    <string name="preset_save_mode_update">Update \"%1$s\"</string>
+    <string name="preset_summary_line">%1$s · %2$s · Limit %3$s</string>
+    <string name="preset_avatars_shown">Avatars on</string>
+    <string name="preset_avatars_hidden">Avatars off</string>
+    <string name="preset_unnamed_assistant">Default assistant</string>
+    <string name="preset_default_name">%1$s (Default)</string>
+    <string name="delete_preset_title">Delete preset?</string>
+    <string name="delete_preset_message">Delete \"%1$s\"? Conversations already using this preset will keep their saved settings.</string>
+    <string name="remove_default_preset_title">Remove default preset?</string>
+    <string name="remove_default_preset_message">\"%1$s\" is currently used for new chats. You can unset it as default or delete it.</string>
+    <string name="unset_default_preset">Unset default</string>
+    <string name="delete_preset_action">Delete preset</string>
+    <string name="preset_bar_drag_hint">Drag to reorder, drop into Default to fuse, double-tap Default to pop out</string>
+    <string name="preset_bar_manage_hint">Tap × on any preset to delete or unset default</string>
+    <string name="delete_preset_cd">Delete preset %1$s</string>
 </resources>

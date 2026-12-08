@@ -170,6 +170,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1031,9 +1032,9 @@ internal fun AppSettingsScreen(
                 onUsageTrackingChange, Modifier.testTag("usage_tracking"))
             FlowToggleRow(
                 stringResource(R.string.behavior_policy_title),
-                stringResource(R.string.behavior_policy_subtitle),
-                appSettings.behaviorPolicyEnabled,
-                onBehaviorPolicyChange,
+                null,
+                !appSettings.behaviorPolicyEnabled,
+                { onBehaviorPolicyChange(!it) },
                 Modifier.testTag("behavior_policy")
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -2904,7 +2905,13 @@ private fun providerLogoRes(providerName: String?): Int? =
 internal fun ConversationSettingsScreen(
     conversation: Conversation,
     onDismiss: () -> Unit,
-    onSave: (String, String?, Boolean, String, Double, Double, Int?) -> Unit
+    onSave: (String, String?, Boolean, String, Double, Double, Int?) -> Unit,
+    presets: List<com.flowchat.app.domain.model.ConversationPreset> = emptyList(),
+    onPersistPresetId: (String?) -> Unit = {},
+    onSavePreset: (String, String, String?, Boolean, String, Int?, String?, String?) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onSetDefaultPreset: (String?) -> Unit = {},
+    onReorderPresets: (List<String>) -> Unit = {},
+    onDeletePreset: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     var assistantName by rememberSaveable(conversation.id) { mutableStateOf(conversation.assistantName) }
@@ -2912,25 +2919,48 @@ internal fun ConversationSettingsScreen(
     var showAvatars by rememberSaveable(conversation.id) { mutableStateOf(conversation.showAvatars) }
     var prompt by rememberSaveable(conversation.id) { mutableStateOf(conversation.systemPrompt) }
     var maxTokens by rememberSaveable(conversation.id) { mutableStateOf(conversation.maxTokens) }
+    var selectedPresetId by rememberSaveable(conversation.id) { mutableStateOf(conversation.presetId) }
+    var avatarEditedSincePreset by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var editingName by rememberSaveable { mutableStateOf(false) }
     var editingPrompt by rememberSaveable { mutableStateOf(false) }
     var editingLimit by rememberSaveable { mutableStateOf(false) }
+    var showSaveChoice by rememberSaveable { mutableStateOf(false) }
+    var showSavePreset by rememberSaveable { mutableStateOf(false) }
+    var manageMode by rememberSaveable { mutableStateOf(false) }
+    var pendingDeletePreset by remember { mutableStateOf<Pair<com.flowchat.app.domain.model.ConversationPreset, Boolean>?>(null) }
     var confirmBack by rememberSaveable { mutableStateOf(false) }
     var avatarLoading by remember { mutableStateOf(false) }
     var avatarFailed by remember { mutableStateOf(false) }
+    var presetLoadVersion by remember { mutableIntStateOf(0) }
     val settingsScope = rememberCoroutineScope()
     val settingsScroll = rememberScrollState()
+    val activePreset = presets.firstOrNull { it.id == selectedPresetId }
     val changed = assistantName != conversation.assistantName || assistantAvatarPath != conversation.assistantAvatarPath ||
-        showAvatars != conversation.showAvatars || prompt != conversation.systemPrompt || maxTokens != conversation.maxTokens
-    val save = {
+        showAvatars != conversation.showAvatars || prompt != conversation.systemPrompt ||
+        maxTokens != conversation.maxTokens || selectedPresetId != conversation.presetId
+    val hasCustomSettings = assistantName.isNotBlank() || assistantAvatarPath != null ||
+        showAvatars || prompt.isNotBlank() || maxTokens != null || activePreset != null
+    val matchesActivePreset = activePreset != null && !avatarEditedSincePreset &&
+        assistantName == activePreset.assistantName && showAvatars == activePreset.showAvatars &&
+        prompt == activePreset.systemPrompt && maxTokens == activePreset.maxTokens
+    val commitSave = {
+        onPersistPresetId(activePreset?.id)
         onSave(assistantName, assistantAvatarPath, showAvatars, prompt, conversation.temperature, conversation.topP, maxTokens)
+    }
+    val save = {
+        if (matchesActivePreset) commitSave() else showSaveChoice = true
     }
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) settingsScope.launch {
             avatarLoading = true
             avatarFailed = false
             val path = withContext(Dispatchers.IO) { copyAssistantAvatarToPrivateFile(context, conversation.id, uri) }
-            if (path != null) assistantAvatarPath = path else avatarFailed = true
+            if (path != null) {
+                assistantAvatarPath = path
+                avatarEditedSincePreset = true
+            } else {
+                avatarFailed = true
+            }
             avatarLoading = false
         }
     }
@@ -2941,13 +2971,63 @@ internal fun ConversationSettingsScreen(
     FlowSettingsPage(title = stringResource(R.string.conversation_settings),
         onBack = { if (changed) confirmBack = true else onDismiss() },
         actions = {
-            TextButton(onClick = save, enabled = changed && !avatarLoading, modifier = Modifier.testTag("conversation_save")) {
+            TextButton(onClick = save, enabled = (changed || hasCustomSettings) && !avatarLoading, modifier = Modifier.testTag("conversation_save")) {
                 Text(stringResource(R.string.save))
             }
         }) {
         Column(Modifier.fillMaxSize().verticalScroll(settingsScroll)
             .padding(horizontal = 24.dp, vertical = 16.dp).testTag("conversation_settings_content"),
             verticalArrangement = Arrangement.spacedBy(0.dp)) {
+            ConversationPresetBar(
+                presets = presets,
+                selectedPresetId = activePreset?.id,
+                manageMode = manageMode,
+                onToggleManageMode = { manageMode = !manageMode },
+                onSelectDefault = {
+                    presetLoadVersion++
+                    selectedPresetId = null
+                    avatarEditedSincePreset = false
+                    assistantName = ""
+                    assistantAvatarPath = null
+                    showAvatars = false
+                    prompt = ""
+                    maxTokens = null
+                    avatarLoading = false
+                    avatarFailed = false
+                },
+                onSelectPreset = { preset ->
+                    val token = ++presetLoadVersion
+                    selectedPresetId = preset.id
+                    avatarEditedSincePreset = false
+                    assistantName = preset.assistantName
+                    showAvatars = preset.showAvatars
+                    prompt = preset.systemPrompt
+                    maxTokens = preset.maxTokens
+                    avatarFailed = false
+                    val sourceAvatar = preset.assistantAvatarPath
+                    if (sourceAvatar.isNullOrBlank()) {
+                        assistantAvatarPath = null
+                        avatarLoading = false
+                    } else {
+                        settingsScope.launch {
+                            avatarLoading = true
+                            val copiedPath = withContext(Dispatchers.IO) {
+                                copyPresetAvatarToConversationFile(context, conversation.id, sourceAvatar)
+                            }
+                            if (presetLoadVersion == token) {
+                                assistantAvatarPath = copiedPath
+                                avatarLoading = false
+                            }
+                        }
+                    }
+                },
+                onSetDefaultPreset = onSetDefaultPreset,
+                onReorderPresets = onReorderPresets,
+                onRequestDeletePreset = { preset, isDefaultSlot ->
+                    pendingDeletePreset = preset to isDefaultSlot
+                }
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 EditableAvatar(assistantAvatarPath, assistant = true, enabled = !avatarLoading,
@@ -3002,7 +3082,59 @@ internal fun ConversationSettingsScreen(
         onDismiss = { editingName = false }, onSave = { assistantName = it; editingName = false })
     if (editingLimit) OutputLimitDialog(maxTokens, onDismiss = { editingLimit = false },
         onSave = { maxTokens = it; editingLimit = false })
-    if (confirmBack) UnsavedSettingsDialog(onSave = save,
+    if (showSaveChoice) SaveConversationChoiceDialog(
+        onSaveAsPreset = { showSaveChoice = false; showSavePreset = true },
+        onSaveOnly = { showSaveChoice = false; commitSave() },
+        onDismiss = { showSaveChoice = false }
+    )
+    if (showSavePreset) SavePresetDialog(
+        initialName = assistantName.trim(),
+        matchingPreset = activePreset,
+        assistantName = assistantName,
+        showAvatars = showAvatars,
+        maxTokens = maxTokens,
+        onDismiss = { showSavePreset = false },
+        onConfirm = { presetName, updatePresetId ->
+            showSavePreset = false
+            val targetPresetId = updatePresetId ?: java.util.UUID.randomUUID().toString()
+            selectedPresetId = targetPresetId
+            avatarEditedSincePreset = false
+            onSavePreset(presetName, assistantName, assistantAvatarPath, showAvatars, prompt, maxTokens, updatePresetId, targetPresetId)
+            onPersistPresetId(targetPresetId)
+            onSave(assistantName, assistantAvatarPath, showAvatars, prompt, conversation.temperature, conversation.topP, maxTokens)
+        }
+    )
+    if (manageMode && presets.isEmpty()) {
+        manageMode = false
+    }
+    pendingDeletePreset?.let { (target, isDefaultSlot) ->
+        if (isDefaultSlot) {
+            RemoveDefaultPresetDialog(
+                presetName = target.name,
+                onUnsetDefault = {
+                    pendingDeletePreset = null
+                    onSetDefaultPreset(null)
+                },
+                onDeletePreset = {
+                    pendingDeletePreset = null
+                    if (selectedPresetId == target.id) selectedPresetId = null
+                    onDeletePreset(target.id)
+                },
+                onDismiss = { pendingDeletePreset = null }
+            )
+        } else {
+            DeletePresetConfirmDialog(
+                presetName = target.name,
+                onConfirm = {
+                    pendingDeletePreset = null
+                    if (selectedPresetId == target.id) selectedPresetId = null
+                    onDeletePreset(target.id)
+                },
+                onDismiss = { pendingDeletePreset = null }
+            )
+        }
+    }
+    if (confirmBack) UnsavedSettingsDialog(onSave = commitSave,
         onDiscard = { confirmBack = false; onDismiss() }, onKeepEditing = { confirmBack = false })
 }
 

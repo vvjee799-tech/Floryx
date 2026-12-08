@@ -5,6 +5,7 @@ import androidx.room.Room
 import com.flowchat.app.data.appusage.AndroidAppUsageReader
 import com.flowchat.app.data.applauncher.AndroidAppLauncher
 import com.flowchat.app.data.db.ConversationDao
+import com.flowchat.app.data.db.ConversationPresetDao
 import com.flowchat.app.data.db.FlowChatDatabase
 import com.flowchat.app.data.db.MIGRATION_1_2
 import com.flowchat.app.data.db.MIGRATION_2_3
@@ -20,6 +21,8 @@ import com.flowchat.app.data.db.MIGRATION_13_14
 import com.flowchat.app.data.db.MIGRATION_14_15
 import com.flowchat.app.data.db.MIGRATION_15_16
 import com.flowchat.app.data.db.MIGRATION_16_17
+import com.flowchat.app.data.db.MIGRATION_17_18
+import com.flowchat.app.data.db.MIGRATION_18_19
 import com.flowchat.app.data.db.MIGRATION_10_11
 import com.flowchat.app.data.db.MIGRATION_7_8
 import com.flowchat.app.data.db.MessageDao
@@ -36,10 +39,12 @@ import com.flowchat.app.data.repository.FileMemoryRepository
 import com.flowchat.app.data.repository.FilePromptProfileRepository
 import com.flowchat.app.data.repository.KeystoreWebSearchSettingsRepository
 import com.flowchat.app.data.repository.RoomChatRepository
+import com.flowchat.app.data.repository.RoomConversationPresetRepository
 import com.flowchat.app.data.repository.RoomProviderRepository
 import com.flowchat.app.data.security.ApiKeyStore
 import com.flowchat.app.data.security.KeystoreApiKeyStore
 import com.flowchat.app.domain.repository.ChatRepository
+import com.flowchat.app.domain.repository.ConversationPresetRepository
 import com.flowchat.app.domain.repository.AppUsageReader
 import com.flowchat.app.domain.repository.AppLauncher
 import com.flowchat.app.domain.repository.MemoryRepository
@@ -121,10 +126,13 @@ object AppModule {
         Room.databaseBuilder(context, FlowChatDatabase::class.java, "flowchat.db")
             .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
             .addMigrations(MIGRATION_16_17)
+            .addMigrations(MIGRATION_17_18)
+            .addMigrations(MIGRATION_18_19)
             .build()
 
     @Provides fun provideProviderDao(database: FlowChatDatabase): ProviderDao = database.providerDao()
     @Provides fun provideConversationDao(database: FlowChatDatabase): ConversationDao = database.conversationDao()
+    @Provides fun provideConversationPresetDao(database: FlowChatDatabase): ConversationPresetDao = database.conversationPresetDao()
     @Provides fun provideMessageDao(database: FlowChatDatabase): MessageDao = database.messageDao()
     @Provides fun provideTaskRunDao(database: FlowChatDatabase): com.flowchat.app.data.db.TaskRunDao = database.taskRunDao()
     @Provides @Singleton fun provideTaskContextManager(client: ChatCompletionClient, repository: ChatRepository): TaskContextManager =
@@ -141,6 +149,7 @@ abstract class BindingModule {
         impl: ShizukuDeviceAssistantGateway
     ): DeviceAssistantGateway
     @Binds abstract fun bindChatRepository(impl: RoomChatRepository): ChatRepository
+    @Binds abstract fun bindConversationPresetRepository(impl: RoomConversationPresetRepository): ConversationPresetRepository
     @Binds abstract fun bindMemoryRepository(impl: FileMemoryRepository): MemoryRepository
     @Binds abstract fun bindPromptProfileRepository(impl: FilePromptProfileRepository): PromptProfileRepository
     @Binds abstract fun bindProviderRepository(impl: RoomProviderRepository): ProviderRepository

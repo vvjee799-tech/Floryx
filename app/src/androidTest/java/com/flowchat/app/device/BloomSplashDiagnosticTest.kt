@@ -124,7 +124,6 @@ class BloomSplashDiagnosticTest {
                 println("Bloom timeline: 25 updates; host recompositions=0; content recompositions=0")
             } finally { seed.recycle(); flower.recycle() }
             compose.onNodeWithTag("bloom_wordmark").assertIsDisplayed()
-            compose.onNodeWithTag("bloom_tagline").assertIsDisplayed()
         }
     }
 
@@ -232,7 +231,7 @@ class BloomSplashDiagnosticTest {
                 for (shift in listOf(0, 8, 16)) assertTrue("${poster.name}: paper background matches theme",
                     abs((actual shr shift and 255) - (expected shr shift and 255)) <= 1)
                 save(bitmap, poster.name)
-                for (tag in listOf("bloom_wordmark", "bloom_tagline")) {
+                for (tag in listOf("bloom_wordmark")) {
                     val text = compose.onNodeWithTag(tag, useUnmergedTree = true).assertIsDisplayed()
                     val textBounds = text.fetchSemanticsNode().boundsInRoot
                     assertTrue("${poster.name}: $tag must fit horizontally", textBounds.left >= bounds.left - 1 && textBounds.right <= bounds.right + 1)

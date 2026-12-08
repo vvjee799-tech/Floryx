@@ -55,6 +55,12 @@ interface ConversationDao {
     @Query("UPDATE conversations SET enableThinking = :enabled, thinkingEffort = :effort, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateThinkingSettings(id: String, enabled: Boolean, effort: String, updatedAt: Long)
 
+    @Query("UPDATE conversations SET presetId = :presetId, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updatePresetId(id: String, presetId: String?, updatedAt: Long)
+
+    @Query("UPDATE conversations SET presetId = NULL WHERE presetId = :presetId")
+    suspend fun clearPresetReferences(presetId: String)
+
     @Query("UPDATE conversations SET providerId = :providerId, modelName = :modelName, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateModel(id: String, providerId: String, modelName: String, updatedAt: Long)
 

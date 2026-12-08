@@ -18,6 +18,7 @@ class ChatViewModel @Inject constructor(internal val runtime: ChatTaskRuntime) :
     val workspaceState get() = runtime.workspaceState
     val balanceState get() = runtime.balanceState
     val newChatNeedsModel get() = runtime.newChatNeedsModel
+    val conversationPresets get() = runtime.conversationPresets
 
     fun loadModelOptions() = runtime.loadModelOptions()
     fun loadOlderMessages() = runtime.loadOlderMessages()
@@ -81,6 +82,21 @@ class ChatViewModel @Inject constructor(internal val runtime: ChatTaskRuntime) :
         topP: Double,
         maxTokens: Int?
     ) = runtime.updateConversationSettings(assistantName, assistantAvatarPath, showAvatars, systemPrompt, temperature, topP, maxTokens)
+    fun updateConversationPresetId(presetId: String?) = runtime.updateConversationPresetId(presetId)
+    fun saveConversationPreset(
+        name: String,
+        assistantName: String,
+        assistantAvatarPath: String?,
+        showAvatars: Boolean,
+        systemPrompt: String,
+        maxTokens: Int?,
+        updatePresetId: String? = null,
+        idOverride: String? = null
+    ) = runtime.saveConversationPreset(name, assistantName, assistantAvatarPath, showAvatars, systemPrompt, maxTokens, updatePresetId, idOverride)
+    fun setDefaultConversationPreset(id: String?) = runtime.setDefaultConversationPreset(id)
+    fun reorderConversationPresets(orderedIds: List<String>) = runtime.reorderConversationPresets(orderedIds)
+    fun renameConversationPreset(id: String, name: String) = runtime.renameConversationPreset(id, name)
+    fun deleteConversationPreset(id: String) = runtime.deleteConversationPreset(id)
     fun updateConversationModel(provider: ProviderConfig, modelName: String) = runtime.updateConversationModel(provider, modelName)
     fun send() = runtime.send()
     fun correctCalendarTime(runId: String) = runtime.correctCalendarTime(runId)

@@ -68,6 +68,7 @@ import com.flowchat.app.domain.model.ChatRequest
 import com.flowchat.app.domain.model.ChatRequestMessage
 import com.flowchat.app.domain.model.ChatToolCall
 import com.flowchat.app.domain.model.Conversation
+import com.flowchat.app.domain.model.ConversationPreset
 import com.flowchat.app.domain.model.ContextWindowUsage
 import com.flowchat.app.domain.model.ChatImage
 import com.flowchat.app.domain.model.Message
@@ -77,6 +78,7 @@ import com.flowchat.app.domain.model.ProviderConfig
 import com.flowchat.app.domain.repository.AppUsageReader
 import com.flowchat.app.domain.repository.AppLauncher
 import com.flowchat.app.domain.repository.ChatRepository
+import com.flowchat.app.domain.repository.ConversationPresetRepository
 import com.flowchat.app.domain.prompt.PromptProfileConfig
 import com.flowchat.app.domain.repository.MemoryRepository
 import com.flowchat.app.domain.repository.PromptProfileRepository
@@ -167,9 +169,12 @@ class ChatTaskRuntime @Inject constructor(
     private val budgetLimits: TaskExecutionBudgetLimits? = null,
     @com.flowchat.app.di.TaskBudgetClock private val budgetClockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
     private val effectRegistry: TaskEffectRegistry = TaskEffectRegistry(),
-    private val persistenceObserver: TaskPersistenceObserver = TaskPersistenceObserver()
+    private val persistenceObserver: TaskPersistenceObserver = TaskPersistenceObserver(),
+    private val conversationPresetRepository: ConversationPresetRepository? = null
 ) {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val conversationPresets = (conversationPresetRepository?.observePresets() ?: flowOf(emptyList()))
+        .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private val modelCatalog = ProviderModelCatalog(scope, providerRepository, modelCatalogClient)
     val providerModelOptions = modelCatalog.state
     fun loadModelOptions() = modelCatalog.load()
@@ -1174,6 +1179,26 @@ class ChatTaskRuntime @Inject constructor(
             val (chosen, provider) = resolved
             val conversation = chatRepository.createConversation(provider.id, chosen.modelName)
             chatRepository.updateThinkingSettings(conversation.id, chosen.enableThinking, chosen.thinkingEffort)
+            val defaultPreset = conversationPresetRepository?.getDefaultPreset()
+            if (defaultPreset != null) {
+                val copiedAvatar = conversationPresetRepository.copyPresetAvatarForConversation(
+                    conversation.id,
+                    defaultPreset.assistantAvatarPath
+                )
+                chatRepository.updateConversationSettings(
+                    conversation.id,
+                    defaultPreset.assistantName,
+                    copiedAvatar,
+                    defaultPreset.showAvatars,
+                    chosen.enableThinking,
+                    defaultPreset.systemPrompt,
+                    conversation.temperature,
+                    conversation.topP,
+                    defaultPreset.maxTokens,
+                    chosen.thinkingEffort
+                )
+                chatRepository.updateConversationPresetId(conversation.id, defaultPreset.id)
+            }
             currentConversationId.value = conversation.id
         }
     }
@@ -1204,6 +1229,73 @@ class ChatTaskRuntime @Inject constructor(
                     latest.thinkingEffort
                 )
             }
+        }
+    }
+
+    fun updateConversationPresetId(presetId: String?) {
+        val conversation = uiState.value.currentConversation ?: return
+        scope.launch {
+            thinkingSettingsMutex.withLock {
+                chatRepository.updateConversationPresetId(conversation.id, presetId)
+            }
+        }
+    }
+
+    fun saveConversationPreset(
+        name: String,
+        assistantName: String,
+        assistantAvatarPath: String?,
+        showAvatars: Boolean,
+        systemPrompt: String,
+        maxTokens: Int?,
+        updatePresetId: String? = null,
+        idOverride: String? = null
+    ) {
+        val repository = conversationPresetRepository ?: return
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        scope.launch {
+            repository.savePreset(
+                name = cleanName,
+                assistantName = assistantName,
+                assistantAvatarPath = assistantAvatarPath,
+                showAvatars = showAvatars,
+                systemPrompt = systemPrompt,
+                maxTokens = maxTokens,
+                updatePresetId = updatePresetId,
+                idOverride = idOverride
+            )
+        }
+    }
+
+    fun setDefaultConversationPreset(id: String?) {
+        val repository = conversationPresetRepository ?: return
+        scope.launch {
+            repository.setDefaultPreset(id)
+        }
+    }
+
+    fun reorderConversationPresets(orderedIds: List<String>) {
+        val repository = conversationPresetRepository ?: return
+        scope.launch {
+            repository.reorderPresets(orderedIds)
+        }
+    }
+
+    fun renameConversationPreset(id: String, name: String) {
+        val repository = conversationPresetRepository ?: return
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        scope.launch {
+            repository.renamePreset(id, cleanName)
+        }
+    }
+
+    fun deleteConversationPreset(id: String) {
+        val repository = conversationPresetRepository ?: return
+        scope.launch {
+            repository.deletePreset(id)
+            chatRepository.clearPresetReferences(id)
         }
     }
 

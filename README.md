@@ -10,7 +10,7 @@
 <p align="center"><b>让想法生长，让任务落地。</b></p>
 
 <p align="center">
-  <code>Version 1.1.1</code>&nbsp; • &nbsp;
+  <code>Version 1.2.0</code>&nbsp; • &nbsp;
   <code>Android 8.0+ (API 26+)</code>&nbsp; • &nbsp;
   <code>Kotlin · Jetpack Compose</code>&nbsp; • &nbsp;
   <a href="LICENSE"><code>MIT License</code></a>
@@ -84,7 +84,7 @@
 
 > **重要声明（Compatibility & Disclaimer）**
 > - **严格实验范围**：该功能目前为实验模块，需设备具备 **Root + LSPosed（Xposed API 102）**，且仅适配官方签名的 `com.vivo.ai.copilot` **`6.11.1.1`**（`versionCode = 6110101`）；不适配其他机型或系统版本。
-> - **正式版配对分发（自 v1.0.1 起）**：`Floryx-v1.1.1.apk` 已原生支持受 `PackageManager.SIGNATURE_MATCH` 签名校验保护的语音桥接端点，GitHub Release 页面同步附带同一张正式证书签名的可选模块 **`Floryx-VoiceBridge-v1.1.1.apk`**，符合上述条件的设备无需自编译源码即可直接配对安装；普通用户若不安装该模块，外部应用无法调用此端点。完整步骤与风险说明见 [原生语音接管使用指南](docs/native-voice-bridge.md)。
+> - **正式版配对分发（自 v1.0.1 起）**：`Floryx-v1.2.0.apk` 已原生支持受 `PackageManager.SIGNATURE_MATCH` 签名校验保护的语音桥接端点，GitHub Release 页面同步附带同一张正式证书签名的可选模块 **`Floryx-VoiceBridge-v1.2.0.apk`**，符合上述条件的设备无需自编译源码即可直接配对安装；普通用户若不安装该模块，外部应用无法调用此端点。完整步骤与风险说明见 [原生语音接管使用指南](docs/native-voice-bridge.md)。
 > - **免责声明**：本模块与 vivo / iQOO 官方无任何隶属或合作关系，系统升级可能导致兼容失效，请自行评估风险后使用。
 
 > **其他实验功能与支持边界**
@@ -100,13 +100,13 @@
 
 从 [GitHub Releases](https://github.com/vvjee799-tech/Floryx/releases/latest) 获取正式版安装包与校验文件：
 
-- **正式版主应用 APK**：[⬇️ 下载 Floryx v1.1.1 (`Floryx-v1.1.1.apk`)](https://github.com/vvjee799-tech/Floryx/releases/download/v1.1.1/Floryx-v1.1.1.apk)（普通用户仅安装此包即可）
-- **可选实验语音桥接 APK**：[⬇️ 下载 Floryx VoiceBridge v1.1.1 (`Floryx-VoiceBridge-v1.1.1.apk`)](https://github.com/vvjee799-tech/Floryx/releases/download/v1.1.1/Floryx-VoiceBridge-v1.1.1.apk)（替代 vivo 蓝心小 V `6.11.1.1`，需 Root + LSPosed，且须与同版本正式包配对）
-- **SHA-256 校验文件**：[SHA256SUMS.txt](https://github.com/vvjee799-tech/Floryx/releases/download/v1.1.1/SHA256SUMS.txt)
-- **包名与版本**：`com.floryx.app` · `v1.1.1 (4)`（Release + R8 构建，非调试包）
+- **正式版主应用 APK**：[⬇️ 下载 Floryx v1.2.0 (`Floryx-v1.2.0.apk`)](https://github.com/vvjee799-tech/Floryx/releases/download/v1.2.0/Floryx-v1.2.0.apk)（普通用户仅安装此包即可）
+- **可选实验语音桥接 APK**：[⬇️ 下载 Floryx VoiceBridge v1.2.0 (`Floryx-VoiceBridge-v1.2.0.apk`)](https://github.com/vvjee799-tech/Floryx/releases/download/v1.2.0/Floryx-VoiceBridge-v1.2.0.apk)（替代 vivo 蓝心小 V `6.11.1.1`，需 Root + LSPosed，且须与同版本正式包配对）
+- **SHA-256 校验文件**：[SHA256SUMS.txt](https://github.com/vvjee799-tech/Floryx/releases/download/v1.2.0/SHA256SUMS.txt)
+- **包名与版本**：`com.floryx.app` · `v1.2.0 (5)`（Release + R8 构建，非调试包）
 - **系统与架构**：Android 8.0 (API 26) 及以上（屏幕截图需 Android 11+，内置 Linux 支持 `arm64-v8a` / `x86_64`）
 
-> 💡 已安装 `v1.0.0` / `v1.0.1` / `v1.1.0`（`com.floryx.app`）的用户可直接覆盖升级，聊天记录、模型配置与权限授权不会丢失；若此前使用的是更早期的 `com.flowchat.app` 或 `.debug` 测试包，正式包使用独立包名 **`com.floryx.app`**，会共存安装、互不覆盖。
+> 💡 已安装 `v1.0.0 – v1.1.1`（`com.floryx.app`）的用户可直接覆盖升级，聊天记录、模型配置与权限授权不会丢失；若此前使用的是更早期的 `com.flowchat.app` 或 `.debug` 测试包，正式包使用独立包名 **`com.floryx.app`**，会共存安装、互不覆盖。
 
 ---
 
@@ -143,7 +143,7 @@
 ## 🛠️ 技术架构与本地构建
 
 - **UI 与主题**：Kotlin + Jetpack Compose + Material 3（动态浅/深色、矢量启动动画）
-- **状态与持久化**：Hilt 依赖注入 + Room SQLite（Database v17，完整增量迁移）+ DataStore Preferences
+- **状态与持久化**：Hilt 依赖注入 + Room SQLite（Database v19，完整增量迁移）+ DataStore Preferences
 - **网络与协议**：Ktor + OkHttp 双引擎、SSE 流式解析、Kotlinx Serialization
 - **端侧运行时**：PRoot 5.1.107.98 + talloc 2.5.0 + libandroid-shmem 0.7 + Alpine Linux 3.24.2（16 KB ELF 对齐）
 - **系统桥接**：AccessibilityService + Shizuku AIDL + libsu Root Service

@@ -18,35 +18,36 @@ class SplashTransitionContractTest {
         assertEquals(0f, start.seedProgress, 0f)
         assertTrue(start.petalProgress.all { it == 0f })
         assertEquals(0f, start.wordmarkProgress, 0f)
-        assertEquals(0f, start.taglineProgress, 0f)
         assertEquals(1f, start.splashAlpha, 0f)
         assertFrameEquals(start, bloomSplashFrame(-100f))
 
-        val blooming = bloomSplashFrame(280f)
-        assertEquals(1f, blooming.seedProgress, 0.001f)
-        assertTrue("Petals should open in sequence", blooming.petalProgress.first() > blooming.petalProgress.last())
-        assertEquals(0f, blooming.wordmarkProgress, 0f)
-        assertEquals(0f, blooming.taglineProgress, 0f)
+        val budArrived = bloomSplashFrame(240f)
+        assertEquals("Wordmark and bud center arrive together first", 1f, budArrived.wordmarkProgress, 0.001f)
+        assertTrue("First petal should just begin opening", budArrived.petalProgress[0] > 0f)
+        assertTrue("Remaining petals should still be closed at 240ms", budArrived.petalProgress.drop(1).all { it == 0f })
 
-        val lettering = bloomSplashFrame(810f)
-        assertTrue(lettering.petalProgress.all { it >= 0.999f })
-        assertTrue(lettering.wordmarkProgress > 0f && lettering.wordmarkProgress < 1f)
-        assertEquals(0f, lettering.taglineProgress, 0f)
+        val clockwise = bloomSplashFrame(650f)
+        assertTrue("All petals should be mid-flight at 650ms", clockwise.petalProgress.all { it > 0f && it < 1f })
+        for (i in 0 until BloomSplashPetalCount - 1) {
+            assertTrue(
+                "Petals must open sequentially clockwise at 650ms: index $i vs ${i + 1}",
+                clockwise.petalProgress[i] > clockwise.petalProgress[i + 1]
+            )
+        }
 
         val fullBrand = bloomSplashFrame(BloomSplashBrandReadyMillis.toFloat())
         assertEquals(1f, fullBrand.seedProgress, 0.001f)
         assertTrue(fullBrand.petalProgress.all { it >= 0.999f })
         assertEquals(1f, fullBrand.wordmarkProgress, 0.001f)
-        assertEquals(1f, fullBrand.taglineProgress, 0.001f)
         assertEquals(1f, fullBrand.splashAlpha, 0f)
         assertEquals(1f, bloomSplashFrame(1220f).splashAlpha, 0.001f)
         assertTrue(bloomSplashFrame(1360f).splashAlpha in 0.001f..0.999f)
 
         val normalFrameMillis = 1_000f / 60f
         assertTrue("Petals must start gently within the first display frame",
-            bloomSplashFrame(140f + normalFrameMillis).petalProgress.first() in 0f..0.01f)
+            bloomSplashFrame(220f + normalFrameMillis).petalProgress.first() in 0f..0.02f)
         assertTrue("Petals must settle gently within the final display frame",
-            bloomSplashFrame(810f - normalFrameMillis).petalProgress.last() in 0.99f..1f)
+            bloomSplashFrame(1080f - normalFrameMillis).petalProgress.last() in 0.99f..1f)
 
         val end = bloomSplashFrame(BloomSplashDurationMillis.toFloat())
         assertEquals(0f, end.splashAlpha, 0f)
@@ -55,11 +56,10 @@ class SplashTransitionContractTest {
         var previous = start
         for (millis in 10..BloomSplashDurationMillis step 10) {
             val current = bloomSplashFrame(millis.toFloat())
-            val allProgress = listOf(current.seedProgress, current.wordmarkProgress, current.taglineProgress, current.splashAlpha) + current.petalProgress
+            val allProgress = listOf(current.seedProgress, current.wordmarkProgress, current.splashAlpha) + current.petalProgress
             assertTrue("All values must stay finite and between zero and one at ${millis}ms", allProgress.all { it.isFinite() && it in 0f..1f })
             assertTrue(current.seedProgress >= previous.seedProgress)
             assertTrue(current.wordmarkProgress >= previous.wordmarkProgress)
-            assertTrue(current.taglineProgress >= previous.taglineProgress)
             assertTrue(current.splashAlpha <= previous.splashAlpha)
             assertEquals(previous.petalProgress.size, current.petalProgress.size)
             current.petalProgress.zip(previous.petalProgress).forEach { (now, before) -> assertTrue(now >= before) }
@@ -97,7 +97,6 @@ class SplashTransitionContractTest {
     private fun assertFrameEquals(expected: BloomSplashFrame, actual: BloomSplashFrame) {
         assertEquals(expected.seedProgress, actual.seedProgress, 0f)
         assertEquals(expected.wordmarkProgress, actual.wordmarkProgress, 0f)
-        assertEquals(expected.taglineProgress, actual.taglineProgress, 0f)
         assertEquals(expected.splashAlpha, actual.splashAlpha, 0f)
         assertEquals(expected.petalProgress, actual.petalProgress)
     }
