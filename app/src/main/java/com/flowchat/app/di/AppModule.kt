@@ -23,6 +23,7 @@ import com.flowchat.app.data.db.MIGRATION_15_16
 import com.flowchat.app.data.db.MIGRATION_16_17
 import com.flowchat.app.data.db.MIGRATION_17_18
 import com.flowchat.app.data.db.MIGRATION_18_19
+import com.flowchat.app.data.db.MIGRATION_19_20
 import com.flowchat.app.data.db.MIGRATION_10_11
 import com.flowchat.app.data.db.MIGRATION_7_8
 import com.flowchat.app.data.db.MessageDao
@@ -128,6 +129,7 @@ object AppModule {
             .addMigrations(MIGRATION_16_17)
             .addMigrations(MIGRATION_17_18)
             .addMigrations(MIGRATION_18_19)
+            .addMigrations(MIGRATION_19_20)
             .build()
 
     @Provides fun provideProviderDao(database: FlowChatDatabase): ProviderDao = database.providerDao()

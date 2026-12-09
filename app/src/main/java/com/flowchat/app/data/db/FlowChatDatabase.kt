@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TaskRunEntity::class,
         ConversationPresetEntity::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = false
 )
 abstract class FlowChatDatabase : RoomDatabase() {
@@ -24,6 +24,12 @@ abstract class FlowChatDatabase : RoomDatabase() {
     abstract fun usageDao(): UsageDao
     abstract fun taskRunDao(): TaskRunDao
     abstract fun conversationPresetDao(): ConversationPresetDao
+}
+
+val MIGRATION_19_20 = object : Migration(19, 20) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE messages ADD COLUMN blocksJson TEXT DEFAULT NULL")
+    }
 }
 
 val MIGRATION_18_19 = object : Migration(18, 19) {

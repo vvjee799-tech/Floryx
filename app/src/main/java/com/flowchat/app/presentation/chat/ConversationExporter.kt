@@ -2,6 +2,7 @@ package com.flowchat.app.presentation.chat
 
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -29,12 +30,33 @@ internal object ConversationExporter {
             appendLine()
             if (message.status !in setOf(com.flowchat.app.domain.model.MessageStatus.Complete,
                     com.flowchat.app.domain.model.MessageStatus.Sent)) appendLine("Status: ${message.status.name}\n")
-            if (message.reasoningContent.isNotBlank()) {
-                appendLine("### Reasoning\n")
-                appendLine(message.reasoningContent)
-                appendLine("\n### Response\n")
+            if (message.blocks.isNotEmpty()) {
+                message.blocks.forEach { block ->
+                    when (block) {
+                        is MessageBlock.Thinking -> if (block.text.isNotBlank()) {
+                            appendLine("### Reasoning\n")
+                            appendLine(block.text)
+                            appendLine()
+                        }
+                        is MessageBlock.ToolStep -> {
+                            appendLine("- [${block.status.name}] ${block.summary.ifBlank { block.toolName }}")
+                            block.detail?.takeIf { it.isNotBlank() }?.let { appendLine("  $it") }
+                            appendLine()
+                        }
+                        is MessageBlock.Text -> if (block.text.isNotBlank()) {
+                            appendLine(block.text)
+                            appendLine()
+                        }
+                    }
+                }
+            } else {
+                if (message.reasoningContent.isNotBlank()) {
+                    appendLine("### Reasoning\n")
+                    appendLine(message.reasoningContent)
+                    appendLine("\n### Response\n")
+                }
+                appendLine(message.content)
             }
-            appendLine(message.content)
             message.attachmentName?.let {
                 appendLine("\nAttachment: ${it.replace('\n', ' ')}")
                 message.attachmentText?.takeIf(String::isNotBlank)?.let { text ->

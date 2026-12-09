@@ -8,6 +8,8 @@ import com.flowchat.app.data.attachment.ImageAttachmentStore
 import com.flowchat.app.data.workspace.WorkspaceManager
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageBlock
+import com.flowchat.app.domain.model.MessageBlocksCodec
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.repository.ChatRepository
@@ -178,6 +180,22 @@ class RoomChatRepository @Inject constructor(
         reasoningDurationMillis: Long?,
         replyPhase: com.flowchat.app.domain.model.ReplyPhase?
     ) {
+        updateMessageWithBlocks(id, content, status, reasoningContent, reasoningDurationMillis, replyPhase, blocks = null)
+    }
+
+    override suspend fun updateMessageBlocks(id: String, blocks: List<MessageBlock>) {
+        messageDao.updateBlocks(id, MessageBlocksCodec.encode(blocks), System.currentTimeMillis())
+    }
+
+    override suspend fun updateMessageWithBlocks(
+        id: String,
+        content: String,
+        status: MessageStatus,
+        reasoningContent: String,
+        reasoningDurationMillis: Long?,
+        replyPhase: com.flowchat.app.domain.model.ReplyPhase?,
+        blocks: List<MessageBlock>?
+    ) {
         messageDao.updateContentReasoningAndStatus(
             id,
             content,
@@ -185,7 +203,8 @@ class RoomChatRepository @Inject constructor(
             reasoningDurationMillis,
             status.name,
             System.currentTimeMillis(),
-            replyPhase?.name
+            replyPhase?.name,
+            blocks?.let { MessageBlocksCodec.encode(it) }
         )
     }
 

@@ -1,61 +1,145 @@
 package com.flowchat.app.presentation.chat
 
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
+import com.flowchat.app.domain.model.ReplyPhase
+import com.flowchat.app.domain.model.ToolStepStatus
 
-internal data class DisplayChatMessage(val message: Message, val reasoning: Message?, val activity: List<Message> = emptyList())
+internal sealed interface TimelineSegment {
+    val stableId: String
+
+    data class TextBlock(val block: MessageBlock.Text) : TimelineSegment {
+        override val stableId: String get() = block.id
+    }
+
+    data class ActivityGroup(
+        override val stableId: String,
+        val blocks: List<MessageBlock>
+    ) : TimelineSegment {
+        val toolSteps: List<MessageBlock.ToolStep>
+            get() = blocks.filterIsInstance<MessageBlock.ToolStep>()
+
+        val thinkingBlocks: List<MessageBlock.Thinking>
+            get() = blocks.filterIsInstance<MessageBlock.Thinking>()
+
+        val lastToolStep: MessageBlock.ToolStep?
+            get() = toolSteps.lastOrNull()
+
+        val activeToolStep: MessageBlock.ToolStep?
+            get() = toolSteps.lastOrNull { it.status == ToolStepStatus.Running }
+
+        val activeThinking: MessageBlock.Thinking?
+            get() = thinkingBlocks.lastOrNull { !it.isClosed }
+
+        val isActive: Boolean
+            get() = activeToolStep != null || activeThinking != null
+    }
+}
+
+internal data class DisplayChatMessage(
+    val message: Message,
+    val reasoning: Message? = null,
+    val activity: List<Message> = emptyList(),
+    val timelineBlocks: List<MessageBlock> = emptyList(),
+    val timelineSegments: List<TimelineSegment> = emptyList(),
+    val isTurnStreaming: Boolean = false,
+    val stableKey: String = message.id
+)
+
+internal fun buildTimelineSegments(blocks: List<MessageBlock>): List<TimelineSegment> {
+    if (blocks.isEmpty()) return emptyList()
+    val firstTextIndex = blocks.indexOfFirst { it is MessageBlock.Text }
+    val working = if (firstTextIndex > 0) {
+        val prefix = blocks.subList(0, firstTextIndex)
+        val firstText = blocks[firstTextIndex] as MessageBlock.Text
+        val nextTextOffset = blocks.drop(firstTextIndex + 1).indexOfFirst { it is MessageBlock.Text }
+        val postCommentarySlice = if (nextTextOffset >= 0) {
+            blocks.subList(firstTextIndex + 1, firstTextIndex + 1 + nextTextOffset)
+        } else {
+            blocks.drop(firstTextIndex + 1)
+        }
+        val shouldFoldLeadingThinking =
+            prefix.all { it is MessageBlock.Thinking && it.isClosed } &&
+                firstText.phase == ReplyPhase.Commentary &&
+                postCommentarySlice.any { it is MessageBlock.ToolStep }
+        if (shouldFoldLeadingThinking) {
+            listOf(firstText) + prefix + blocks.drop(firstTextIndex + 1)
+        } else {
+            blocks
+        }
+    } else {
+        blocks
+    }
+    return buildList {
+        val buffer = mutableListOf<MessageBlock>()
+        fun flushBuffer() {
+            if (buffer.isEmpty()) return
+            add(TimelineSegment.ActivityGroup(stableId = buffer.first().id, blocks = buffer.toList()))
+            buffer.clear()
+        }
+        working.forEach { block ->
+            if (block is MessageBlock.Text) {
+                flushBuffer()
+                add(TimelineSegment.TextBlock(block))
+            } else {
+                buffer += block
+            }
+        }
+        flushBuffer()
+    }
+}
 
 /** A display-only projection. Stored messages and provider reasoning/signatures stay untouched. */
 internal fun groupChatMessages(messages: List<Message>): List<DisplayChatMessage> = buildList {
     val turn = mutableListOf<Message>()
     fun flush() {
         if (turn.isEmpty()) return
-        val segments = turn.filter { it.role == MessageRole.Assistant && it.reasoningContent.isNotBlank() }
-        val anchor = segments.firstOrNull()
-        val latest = turn.lastOrNull { it.role == MessageRole.Assistant }
-        val thinking = latest?.status == MessageStatus.Streaming && latest.content.isBlank()
-        val reasoning = anchor?.copy(
-            content = if (thinking) "" else anchor.content,
-            reasoningContent = segments.joinToString("\n\n") { it.reasoningContent },
-            reasoningDurationMillis = segments.sumOf { it.reasoningDurationMillis.coerceAtLeast(0L) },
-            status = when {
-                thinking -> MessageStatus.Streaming
-                latest?.status in setOf(MessageStatus.Stopped, MessageStatus.Cancelled) -> MessageStatus.Stopped
-                else -> MessageStatus.Complete
-            }
-        )
-        val final = turn.lastOrNull { it.role == MessageRole.Assistant }
-            ?.takeIf { it.status == MessageStatus.Complete && it.content.isNotBlank() &&
-                it.replyPhase == com.flowchat.app.domain.model.ReplyPhase.Answer }
-        val activity = final?.let { answer -> turn.takeWhile { it.id != answer.id }
-            .filter { it.role == MessageRole.Tool || it.role == MessageRole.Assistant } }.orEmpty()
-        val foldActivity = activity.any { it.role == MessageRole.Tool ||
-            (it.replyPhase == com.flowchat.app.domain.model.ReplyPhase.Commentary && it.content.isNotBlank()) } &&
-            turn.lastOrNull()?.id == final?.id
-        if (foldActivity) {
-            val activityIds = activity.map { it.id }.toSet()
-            turn.forEach { message ->
-                when {
-                    message.id == activity.first().id -> add(DisplayChatMessage(message, reasoning, activity))
-                    message.id !in activityIds -> add(DisplayChatMessage(message, null))
+        val assistantBuffer = mutableListOf<Message>()
+        fun flushAssistantBuffer() {
+            if (assistantBuffer.isEmpty()) return
+            val rawBlocks = assistantBuffer.flatMap { it.resolvedBlocks() }
+            val turnIsStreaming = assistantBuffer.any { it.status == MessageStatus.Streaming }
+            val normalizedBlocks = rawBlocks.mapIndexed { index, block ->
+                if (block is MessageBlock.Thinking && !block.isClosed && (index < rawBlocks.lastIndex || !turnIsStreaming)) {
+                    block.copy(isClosed = true)
+                } else {
+                    block
                 }
             }
-            turn.clear()
-            return
+            val answerAnchor = assistantBuffer.lastOrNull {
+                it.role == MessageRole.Assistant && it.replyPhase == ReplyPhase.Answer && it.content.isNotBlank()
+            } ?: assistantBuffer.lastOrNull { it.role == MessageRole.Assistant } ?: assistantBuffer.last()
+            val stableId = assistantBuffer.first().id
+            if (normalizedBlocks.isNotEmpty() || turnIsStreaming || answerAnchor.status == MessageStatus.Failed) {
+                add(
+                    DisplayChatMessage(
+                        message = answerAnchor,
+                        timelineBlocks = normalizedBlocks,
+                        timelineSegments = buildTimelineSegments(normalizedBlocks),
+                        isTurnStreaming = turnIsStreaming,
+                        stableKey = stableId
+                    )
+                )
+            }
+            assistantBuffer.clear()
         }
         turn.forEach { message ->
-            val ownsReasoning = message.id == anchor?.id
-            val emptyContinuation = message.role == MessageRole.Assistant && message.content.isBlank() &&
-                message.attachmentName == null && message.attachmentImagePath == null && message.attachmentText.isNullOrBlank() &&
-                (message.status == MessageStatus.Complete || (message.status == MessageStatus.Streaming && anchor != null))
-            if (!ownsReasoning && emptyContinuation) return@forEach
-            add(DisplayChatMessage(message, reasoning.takeIf { ownsReasoning }))
+            if (message.role == MessageRole.Assistant || message.role == MessageRole.Tool) {
+                assistantBuffer += message
+            } else {
+                flushAssistantBuffer()
+                add(DisplayChatMessage(message = message, stableKey = message.id))
+            }
         }
+        flushAssistantBuffer()
         turn.clear()
     }
     messages.forEach { message ->
-        if (message.role == MessageRole.User || (turn.isNotEmpty() && turn.first().conversationId != message.conversationId)) flush()
+        if (message.role == MessageRole.User || (turn.isNotEmpty() && turn.first().conversationId != message.conversationId)) {
+            flush()
+        }
         turn += message
     }
     flush()

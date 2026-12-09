@@ -8,6 +8,7 @@ import androidx.room.Transaction
 import com.flowchat.app.domain.chat.CheckpointCodec
 import com.flowchat.app.domain.chat.TaskCheckpoint
 import com.flowchat.app.domain.chat.TaskRecovery
+import com.flowchat.app.domain.model.MessageBlocksCodec
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -27,7 +28,8 @@ interface MessageDao {
     suspend fun getMessage(id: String): MessageEntity?
 
     @Query("SELECT * FROM messages WHERE (role IN ('Assistant', 'Tool') AND status IN ('Pending', 'Streaming')) " +
-        "OR (role = 'Assistant' AND executionContext IS NOT NULL AND executionContext != '')")
+        "OR (role = 'Assistant' AND executionContext IS NOT NULL AND executionContext != '') " +
+        "OR (role = 'Assistant' AND blocksJson LIKE '%\"Running\"%')")
     suspend fun getRecoveryCandidates(): List<MessageEntity>
 
     @Query("SELECT content FROM messages WHERE conversationId = :conversationId AND role = 'User' " +
@@ -35,17 +37,19 @@ interface MessageDao {
     suspend fun getLatestUserText(conversationId: String): String?
 
     @Query("UPDATE messages SET content = :content, status = :status, executionContext = :context, " +
-        "updatedAt = :updatedAt WHERE id = :id AND status = :oldStatus AND content = :oldContent " +
-        "AND executionContext IS :oldContext")
+        "blocksJson = :blocksJson, updatedAt = :updatedAt WHERE id = :id AND status = :oldStatus AND content = :oldContent " +
+        "AND executionContext IS :oldContext AND blocksJson IS :oldBlocksJson")
     suspend fun updateRecoveredMessage(
         id: String,
         content: String,
         status: String,
         context: String?,
+        blocksJson: String?,
         updatedAt: Long,
         oldStatus: String,
         oldContent: String,
-        oldContext: String?
+        oldContext: String?,
+        oldBlocksJson: String?
     ): Int
 
     @Transaction
@@ -58,8 +62,10 @@ interface MessageDao {
                 else getLatestUserText(row.conversationId).also { userText[row.conversationId] = it }
             val recovered = TaskRecovery.recover(previous, latestUser, now)
             if (recovered == previous) continue
+            val recoveredBlocksJson = MessageBlocksCodec.encode(recovered.blocks)
             if (updateRecoveredMessage(row.id, recovered.content, recovered.status.name,
-                    recovered.executionContext, recovered.updatedAt, row.status, row.content, row.executionContext) == 1) {
+                    recovered.executionContext, recoveredBlocksJson, recovered.updatedAt,
+                    row.status, row.content, row.executionContext, row.blocksJson) == 1) {
                 changed += row.conversationId
             }
         }
@@ -88,7 +94,8 @@ interface MessageDao {
     @Query(
         "UPDATE messages SET content = :content, reasoningContent = :reasoningContent, " +
             "reasoningDurationMillis = COALESCE(:reasoningDurationMillis, reasoningDurationMillis), " +
-            "status = :status, updatedAt = :updatedAt, replyPhase = COALESCE(:replyPhase, replyPhase) WHERE id = :id"
+            "status = :status, updatedAt = :updatedAt, replyPhase = COALESCE(:replyPhase, replyPhase), " +
+            "blocksJson = COALESCE(:blocksJson, blocksJson) WHERE id = :id"
     )
     suspend fun updateContentReasoningAndStatus(
         id: String,
@@ -97,8 +104,12 @@ interface MessageDao {
         reasoningDurationMillis: Long?,
         status: String,
         updatedAt: Long,
-        replyPhase: String?
+        replyPhase: String?,
+        blocksJson: String? = null
     )
+
+    @Query("UPDATE messages SET blocksJson = :blocksJson, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun updateBlocks(id: String, blocksJson: String?, updatedAt: Long)
 
     @Query("DELETE FROM messages WHERE conversationId = :conversationId")
     suspend fun deleteForConversation(conversationId: String)

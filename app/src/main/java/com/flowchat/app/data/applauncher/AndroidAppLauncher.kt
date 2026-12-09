@@ -13,6 +13,7 @@ import com.flowchat.app.domain.device.DeviceExecutionTarget
 import com.flowchat.app.data.device.FlowChatAccessibilityService
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +28,28 @@ class AndroidAppLauncher @Inject constructor(
     private val deviceGateway: DeviceAssistantGateway = UnavailableDeviceAssistantGateway,
     private val taskControl: DeviceTaskControl = DeviceTaskControl()
 ) : AppLauncher {
+    private val appLabelCache = ConcurrentHashMap<String, String>()
+
+    override fun resolveAppLabel(packageName: String): String? {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return null
+        appLabelCache[clean]?.let { return it }
+        val pm = context.packageManager
+        val label = runCatching {
+            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(clean, PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(clean, 0)
+            }
+            pm.getApplicationLabel(info).toString().trim()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (label != null) {
+            appLabelCache[clean] = label
+        }
+        return label
+    }
+
     override suspend fun resolveQuotedApp(instruction: String): String? {
         val name = quotedAppName(instruction) ?: return null
         return withContext(Dispatchers.IO) {
@@ -46,7 +69,7 @@ class AndroidAppLauncher @Inject constructor(
         }
         if (app.packageName == context.packageName) {
             throw IllegalArgumentException(
-                "Cannot open Floryx itself during phone automation. Returning to Floryx pauses the task and returns control to the user."
+                "Cannot open Floryx itself during phone automation."
             )
         }
         currentCoroutineContext().ensureActive()

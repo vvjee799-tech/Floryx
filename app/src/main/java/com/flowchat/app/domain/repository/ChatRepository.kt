@@ -2,6 +2,7 @@ package com.flowchat.app.domain.repository
 
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.chat.TaskCheckpoint
@@ -69,6 +70,19 @@ interface ChatRepository {
         reasoningDurationMillis: Long? = null,
         replyPhase: com.flowchat.app.domain.model.ReplyPhase? = null
     )
+    suspend fun updateMessageBlocks(id: String, blocks: List<MessageBlock>) {}
+    suspend fun updateMessageWithBlocks(
+        id: String,
+        content: String,
+        status: MessageStatus,
+        reasoningContent: String = "",
+        reasoningDurationMillis: Long? = null,
+        replyPhase: com.flowchat.app.domain.model.ReplyPhase? = null,
+        blocks: List<MessageBlock>? = null
+    ) {
+        updateMessage(id, content, status, reasoningContent, reasoningDurationMillis, replyPhase)
+        if (blocks != null) updateMessageBlocks(id, blocks)
+    }
     suspend fun markMessageFailed(id: String, error: String)
     suspend fun deleteConversation(id: String)
     suspend fun deleteConversation(id: String, reviewedOutputs: Set<String>) = deleteConversation(id)

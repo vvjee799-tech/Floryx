@@ -1,7 +1,9 @@
 package com.flowchat.app.presentation.overlay
 
+import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
+import com.flowchat.app.domain.model.ToolStepStatus
 import com.flowchat.app.domain.terminal.CommandSnapshot
 import com.flowchat.app.presentation.chat.ChatUiState
 import com.flowchat.app.presentation.chat.DeviceActionConfirmationUi
@@ -41,13 +43,22 @@ data class FloatingAssistantState(
                 .firstOrNull { it.role == MessageRole.Assistant && it.content.isNotBlank() }
                 ?.content
                 .orEmpty()
+            val activeStep = currentTurn
+                .asReversed()
+                .flatMap { it.resolvedBlocks().asReversed() }
+                .filterIsInstance<MessageBlock.ToolStep>()
+                .firstOrNull { it.status == ToolStepStatus.Running }
             val activeToolMessage = currentTurn
                 .asReversed()
                 .firstOrNull {
                     it.role == MessageRole.Tool &&
                         it.status == MessageStatus.Streaming
                 }
-            val activeTool = activeToolMessage?.content
+            val activeTool = activeStep?.toolName
+                ?.substringBefore(':')
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: activeToolMessage?.content
                 ?.lineSequence()
                 ?.firstOrNull()
                 ?.substringBefore(':')
@@ -74,7 +85,16 @@ data class FloatingAssistantState(
                 com.flowchat.app.presentation.chat.TaskDisplayPhase.Finished -> FloatingTaskPhase.Finished
             }
             val startedAt = status.startedAt
-            val openedApp = currentTurn
+            val openedAppFromBlocks = currentTurn
+                .asReversed()
+                .flatMap { it.resolvedBlocks().asReversed() }
+                .filterIsInstance<MessageBlock.ToolStep>()
+                .firstOrNull { it.toolName == "open_app" && it.status == ToolStepStatus.Success }
+                ?.summary
+                ?.let { summary ->
+                    Regex("「([^」]+)」|\"([^\"]+)\"").find(summary)?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }
+                }
+            val openedApp = openedAppFromBlocks ?: currentTurn
                 .asReversed()
                 .firstOrNull { it.role == MessageRole.Tool && it.content.startsWith("open_app:") }
                 ?.content
@@ -100,7 +120,11 @@ data class FloatingAssistantState(
                     it.isEnabled && com.flowchat.app.domain.validation.ProviderConfigValidator.validate(it).isEmpty()
                 }),
                 errorMessage = state.errorMessage,
-                progress = FloatingTaskProgress(phase, startedAt.takeIf { phase.isActive }),
+                progress = FloatingTaskProgress(
+                    phase = phase,
+                    startedAt = startedAt.takeIf { phase.isActive },
+                    statusDetail = status.activeStepSummary.takeIf { phase.isActive }
+                ),
                 pendingDeviceActionConfirmation = state.pendingDeviceActionConfirmation
             )
         }

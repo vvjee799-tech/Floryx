@@ -542,11 +542,9 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
     }
 
     private fun observeOutsideTouch(event: MotionEvent) {
-        if (event.actionMasked != MotionEvent.ACTION_OUTSIDE ||
-            !bridge.state.value.isStreaming || bridge.appInForeground.value ||
-            bridge.assistantPanels.value > 0 || settings.state.value.backgroundExecutionEnabled ||
-            bridge.screenCaptureCount.value > 0 || bridge.displayCaptureCount.value > 0) return
-        bridge.onOutsideTouch(event.eventTime)
+        // Android dispatches ACTION_OUTSIDE when switching back to Floryx via Home, Recents,
+        // or notifications. Do not treat passive outside touches as a takeover; users stop tasks
+        // explicitly via the Stop controls.
     }
 
     private fun updateOverlayWindows() {
@@ -1570,14 +1568,26 @@ private fun FloatingProgressStatus(state: FloatingAssistantState, modifier: Modi
         FloatingTaskPhase.Stopped -> R.string.floating_status_stopped
         FloatingTaskPhase.Failed -> R.string.floating_status_failed
     }
+    val statusText = progress.statusDetail?.takeIf {
+        it.isNotBlank() && phase in setOf(
+            FloatingTaskPhase.UsingTool,
+            FloatingTaskPhase.RunningCommand,
+            FloatingTaskPhase.PreparingCommand
+        )
+    } ?: stringResource(label)
     Column(modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (phase.isActive) {
                 BloomSpinnerFlower(size = 16.dp)
                 Spacer(Modifier.width(8.dp))
             }
-            Text(stringResource(label), style = MaterialTheme.typography.labelLarge,
-                color = if (phase == FloatingTaskPhase.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+            Text(
+                statusText,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (phase == FloatingTaskPhase.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+            )
         }
         if (phase.isActive && progress.startedAt != null) {
             Text(stringResource(R.string.floating_status_elapsed, elapsedSeconds),

@@ -44,14 +44,6 @@ class DeviceTaskControl @Inject constructor() {
     }
 
     @Synchronized fun setAppInForeground(foreground: Boolean) {
-        if (foreground && !appInForeground) {
-            val returnCount = mutableReturns.value + 1
-            currentTask?.let { task ->
-                if (task.awaitingUserConfirmation) task.allowedThroughReturn = returnCount
-                else if (task.armed) task.interrupted = true
-            }
-            mutableReturns.value = returnCount
-        }
         appInForeground = foreground
     }
 

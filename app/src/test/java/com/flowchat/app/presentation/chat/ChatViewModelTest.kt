@@ -25,10 +25,12 @@ import com.flowchat.app.domain.model.ChatToolDefinition
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.MemoryRecord
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.model.ProviderConfig
 import com.flowchat.app.domain.model.RecentAppActivity
+import com.flowchat.app.domain.model.ToolStepStatus
 import com.flowchat.app.domain.device.DeviceAssistantGateway
 import com.flowchat.app.domain.device.AccessibilityConnectionState
 import com.flowchat.app.domain.device.AccessibilityConnectionStatus
@@ -116,7 +118,12 @@ class ChatTaskRuntimeTest {
         assertEquals("user_stopped", fixture.runtime.uiState.value.taskStopReason)
         assertEquals(TaskDisplayPhase.UserStopped, TaskPresentation.from(requireNotNull(assistant)).phase)
         assertEquals(1, client.requests.size)
-        assertTrue(fixture.repository.getMessages(fixture.a.id).last { it.role == MessageRole.Assistant }.content.contains("按你的要求停止"))
+        val stoppedMsg = fixture.repository.getMessages(fixture.a.id).last { it.role == MessageRole.Assistant }
+        assertTrue(stoppedMsg.content.contains("已有部分内容。"))
+        assertFalse(stoppedMsg.content.contains("按你的要求停止"))
+        assertFalse(stoppedMsg.content.contains("处理已中断"))
+        assertEquals(1, stoppedMsg.blocks.filterIsInstance<MessageBlock.Text>().count())
+        assertTrue(stoppedMsg.blocks.filterIsInstance<MessageBlock.ToolStep>().any { it.status == ToolStepStatus.Cancelled })
         fixture.gateway.observationGate!!.complete(Unit); advanceUntilIdle()
         assertEquals(1, client.requests.size)
         assertFalse(fixture.runtime.uiState.value.isStreaming)
@@ -885,7 +892,7 @@ class ChatTaskRuntimeTest {
     }
 
     @Test
-    fun returningToFlowChatPausesPhoneWorkAndOnlyTheContinueButtonResumesIt() = runTest(dispatcher) {
+    fun returningToFlowChatDoesNotPauseRunningPhoneWork() = runTest(dispatcher) {
         val bridge = FloatingAssistantBridge()
         val client = FakeChatCompletionClient(listOf(
             listOf(ChatDelta.ToolCalls(listOf(ChatToolCall("observe", AgentToolDefinitions.ObserveScreenToolName, "{}")))),
@@ -902,26 +909,19 @@ class ChatTaskRuntimeTest {
         bridge.setAppInForeground(true)
         bridge.setAppInForeground(false)
         advanceUntilIdle()
-        assertTrue(viewModel.uiState.value.deviceTaskPaused)
-        assertFalse(viewModel.uiState.value.isStreaming)
-        assertEquals("Paused", viewModel.uiState.value.taskStopReason)
-        assertFalse(viewModel.uiState.value.messages.last { it.role == MessageRole.Assistant }.content.contains("at your request"))
-        assertTrue(viewModel.uiState.value.messages.any { it.role == MessageRole.Tool && it.status == MessageStatus.Cancelled })
+        assertFalse(viewModel.uiState.value.deviceTaskPaused)
+        assertTrue(viewModel.uiState.value.isStreaming)
         gateway.observationGate!!.complete(Unit)
-        advanceUntilIdle()
-        assertEquals(1, client.requests.size)
-        viewModel.updateInput("my unsent draft")
-        viewModel.resumeDeviceTask()
         advanceUntilIdle()
         assertEquals(2, client.requests.size)
         assertFalse(viewModel.uiState.value.deviceTaskPaused)
-        assertEquals("my unsent draft", viewModel.uiState.value.input)
-        assertTrue(client.requests.last().messages.last { it.role == "user" }.content.orEmpty().contains("Open Douyin and swipe three videos"))
+        assertFalse(viewModel.uiState.value.isStreaming)
+        assertTrue(viewModel.uiState.value.messages.any { it.content == "Resumed safely" && it.status == MessageStatus.Complete })
         collection.cancel()
     }
 
     @Test
-    fun returningForDeviceConfirmationPreservesTheRequestAndLaterReturnsStillPause() = runTest(dispatcher) {
+    fun returningForDeviceConfirmationPreservesTheRequestAndLaterReturnsKeepRunning() = runTest(dispatcher) {
         val bridge = FloatingAssistantBridge()
         val gateway = FakeDeviceAssistantGateway()
         val client = FakeChatCompletionClient(listOf(
@@ -957,11 +957,12 @@ class ChatTaskRuntimeTest {
         bridge.setAppInForeground(false)
         bridge.setAppInForeground(true)
         advanceUntilIdle()
-        assertTrue(viewModel.uiState.value.deviceTaskPaused)
-        assertFalse(viewModel.uiState.value.isStreaming)
+        assertFalse(viewModel.uiState.value.deviceTaskPaused)
+        assertTrue(viewModel.uiState.value.isStreaming)
         client.responseGates[2]!!.complete(Unit)
         advanceUntilIdle()
         assertEquals(listOf("Example"), gateway.forceStoppedApps)
+        assertFalse(viewModel.uiState.value.isStreaming)
         collection.cancel()
     }
 
@@ -992,7 +993,7 @@ class ChatTaskRuntimeTest {
         assertFalse(viewModel.uiState.value.deviceTaskPaused)
         assertFalse(viewModel.uiState.value.isStreaming)
         assertEquals(2, client.requests.size)
-        assertTrue(viewModel.uiState.value.messages.any { it.role == MessageRole.Tool && it.status == MessageStatus.Cancelled })
+        assertTrue(viewModel.uiState.value.messages.flatMap { it.blocks }.filterIsInstance<MessageBlock.ToolStep>().any { it.status == ToolStepStatus.Cancelled })
         collection.cancel()
     }
 
@@ -1025,12 +1026,13 @@ class ChatTaskRuntimeTest {
     }
 
     @Test
-    fun returningWhileWaitingForTheNextModelReplyPreventsAQueuedAppRelaunch() = runTest(dispatcher) {
+    fun returningWhileWaitingForTheNextModelReplyAllowsTheQueuedAppRelaunch() = runTest(dispatcher) {
         val bridge = FloatingAssistantBridge()
         val launcher = FakeAppLauncher()
         val client = FakeChatCompletionClient(listOf(
             listOf(ChatDelta.ToolCalls(listOf(ChatToolCall("observe", AgentToolDefinitions.ObserveScreenToolName, "{}")))),
-            listOf(ChatDelta.ToolCalls(listOf(ChatToolCall("reopen", AgentToolDefinitions.OpenAppToolName, """{"app_name":"抖音"}"""))))
+            listOf(ChatDelta.ToolCalls(listOf(ChatToolCall("reopen", AgentToolDefinitions.OpenAppToolName, """{"app_name":"抖音"}""")))),
+            listOf(ChatDelta.Content("已打开"), ChatDelta.Done)
         )).apply { responseGates[1] = kotlinx.coroutines.CompletableDeferred() }
         val viewModel = deviceTestViewModel(client, FakeDeviceAssistantGateway(), bridge = bridge, launcher = launcher)
         val collection = backgroundScope.launch { viewModel.uiState.collect {} }
@@ -1044,20 +1046,18 @@ class ChatTaskRuntimeTest {
         advanceUntilIdle()
         client.responseGates[1]!!.complete(Unit)
         advanceUntilIdle()
-        assertTrue(viewModel.uiState.value.deviceTaskPaused)
-        assertTrue(launcher.openedApps.isEmpty())
-        viewModel.stop()
-        advanceUntilIdle()
         assertFalse(viewModel.uiState.value.deviceTaskPaused)
+        assertEquals(listOf("抖音"), launcher.openedApps)
         collection.cancel()
     }
 
     @Test
-    fun aLateFirstPhoneActionCannotStealFocusAfterTheUserHasReturned() = runTest(dispatcher) {
+    fun aFirstPhoneActionProceedsEvenIfTheUserVisitedForegroundWhilePlanning() = runTest(dispatcher) {
         val bridge = FloatingAssistantBridge()
         val launcher = FakeAppLauncher()
         val client = FakeChatCompletionClient(listOf(
-            listOf(ChatDelta.ToolCalls(listOf(ChatToolCall("open", AgentToolDefinitions.OpenAppToolName, """{"app_name":"抖音"}"""))))
+            listOf(ChatDelta.ToolCalls(listOf(ChatToolCall("open", AgentToolDefinitions.OpenAppToolName, """{"app_name":"抖音"}""")))),
+            listOf(ChatDelta.Content("已打开"), ChatDelta.Done)
         )).apply { responseGates[0] = kotlinx.coroutines.CompletableDeferred() }
         val viewModel = deviceTestViewModel(client, FakeDeviceAssistantGateway(), bridge = bridge, launcher = launcher)
         val collection = backgroundScope.launch { viewModel.uiState.collect {} }
@@ -1069,8 +1069,8 @@ class ChatTaskRuntimeTest {
         bridge.setAppInForeground(true)
         client.responseGates[0]!!.complete(Unit)
         advanceUntilIdle()
-        assertTrue(viewModel.uiState.value.deviceTaskPaused)
-        assertTrue(launcher.openedApps.isEmpty())
+        assertFalse(viewModel.uiState.value.deviceTaskPaused)
+        assertEquals(listOf("抖音"), launcher.openedApps)
         collection.cancel()
     }
 
@@ -1189,7 +1189,7 @@ class ChatTaskRuntimeTest {
         val evidence = client.requests.last().messages.filter { it.role == "tool" }
         assertEquals(4, evidence.size)
         assertTrue(evidence.all { it.images.isEmpty() && it.content.orEmpty().contains("image_available=false") })
-        assertFalse(vm.uiState.value.messages.any { it.role == MessageRole.Tool && it.status == MessageStatus.Failed })
+        assertFalse(vm.uiState.value.messages.flatMap { it.blocks }.filterIsInstance<MessageBlock.ToolStep>().any { it.status == ToolStepStatus.Failed })
         collection.cancel()
     }
 
@@ -1363,7 +1363,7 @@ class ChatTaskRuntimeTest {
         assertFalse(viewModel.uiState.value.isStreaming)
         assertEquals(0, bridge.uiInteractionCount.value)
         assertEquals(1, client.requests.size)
-        assertTrue(viewModel.uiState.value.messages.any { it.role == MessageRole.Tool && it.status == MessageStatus.Cancelled })
+        assertTrue(viewModel.uiState.value.messages.flatMap { it.blocks }.filterIsInstance<MessageBlock.ToolStep>().any { it.status == ToolStepStatus.Cancelled })
         collection.cancel()
     }
 
@@ -2151,7 +2151,9 @@ class ChatTaskRuntimeTest {
         assertEquals("Opened app: Settings.", toolResult.content)
         assertTrue(
             chatRepository.messagesFor(conversation.id)
-                .any { it.role == MessageRole.Tool && it.content == "open_app:Settings" }
+                .flatMap { it.blocks }
+                .filterIsInstance<MessageBlock.ToolStep>()
+                .any { it.toolName == AgentToolDefinitions.OpenAppToolName && it.summary.contains("Settings") && it.status == ToolStepStatus.Success }
         )
         collection.cancel()
     }
@@ -2286,9 +2288,11 @@ class ChatTaskRuntimeTest {
         viewModel.cancelDeviceAction()
         advanceUntilIdle()
 
-        val toolMessage = chatRepository.messagesFor(conversation.id)
-            .single { it.role == MessageRole.Tool }
-        assertEquals(MessageStatus.Cancelled, toolMessage.status)
+        val toolStep = chatRepository.messagesFor(conversation.id)
+            .flatMap { it.blocks }
+            .filterIsInstance<MessageBlock.ToolStep>()
+            .single()
+        assertEquals(ToolStepStatus.Cancelled, toolStep.status)
         assertTrue(deviceGateway.forceStoppedApps.isEmpty())
         assertEquals(2, chatClient.requests.size)
         collection.cancel()
@@ -2350,9 +2354,12 @@ class ChatTaskRuntimeTest {
         vm.send()
         advanceUntilIdle()
 
-        val tool = vm.uiState.value.messages.single { it.role == MessageRole.Tool }
-        assertEquals(MessageStatus.Failed, tool.status)
-        assertTrue(tool.content.contains("Usage Access"))
+        val tool = vm.uiState.value.messages
+            .flatMap { it.blocks }
+            .filterIsInstance<MessageBlock.ToolStep>()
+            .single()
+        assertEquals(ToolStepStatus.Failed, tool.status)
+        assertTrue(tool.detail.orEmpty().contains("Usage Access"))
         assertEquals(AgentToolDefinitions.AppUsageSummaryToolName, vm.uiState.value.usageAccessPermissionRequest?.toolName)
         vm.dismissUsageAccessPermissionRequest()
         advanceUntilIdle()
@@ -2940,7 +2947,7 @@ class ChatTaskRuntimeTest {
         assertEquals(listOf("observe"), fixture.gateway.calls.map { it.first })
         assertEquals(0, fixture.gateway.backCount)
         assertEquals(MessageStatus.Stopped, fixture.repository.messagesFor(fixture.b.id).last { it.role == MessageRole.Assistant }.status)
-        assertEquals(MessageStatus.Cancelled, fixture.repository.messagesFor(fixture.b.id).last { it.role == MessageRole.Tool }.status)
+        assertEquals(ToolStepStatus.Cancelled, fixture.repository.messagesFor(fixture.b.id).flatMap { it.blocks }.filterIsInstance<MessageBlock.ToolStep>().last().status)
         assertEquals("Owner finished", fixture.repository.messagesFor(fixture.a.id).last().content)
         assertFalse(vm.backgroundWorkActive.value)
         collection.cancel()
@@ -3868,9 +3875,7 @@ class ChatTaskRuntimeTest {
         viewModel.updateInput("打开应用并核对状态")
         viewModel.send()
         advanceUntilIdle()
-        bridge.setAppInForeground(false)
-        bridge.setAppInForeground(true)
-        bridge.setAppInForeground(false)
+        assertTrue(bridge.deviceTaskControl.requestUserTakeover())
         advanceUntilIdle()
         gateway.observationGate!!.complete(Unit)
         advanceUntilIdle()
@@ -4271,6 +4276,57 @@ class ChatTaskRuntimeTest {
         assertEquals("现在是下午四点。", assistantMessages.last().content)
     }
 
+    @Test
+    fun emitsRunningToolStepImmediatelyBeforeCompletionAndSealsInterleavedThinking() = runTest(dispatcher) {
+        val gateway = FakeDeviceAssistantGateway().apply {
+            observationGate = kotlinx.coroutines.CompletableDeferred()
+        }
+        val client = FakeChatCompletionClient(listOf(
+            listOf(
+                ChatDelta.Reasoning("先查看当前页面"),
+                ChatDelta.ToolCalls(listOf(ChatToolCall("obs-1", AgentToolDefinitions.ObserveScreenToolName, """{"include_image":false}""")))
+            ),
+            listOf(
+                ChatDelta.Reasoning("页面已就绪，准备回答"),
+                ChatDelta.Content("已完成查看。"),
+                ChatDelta.Done
+            )
+        ))
+        val vm = deviceTestViewModel(client, gateway, memoryEnabled = false)
+        val collection = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.updateInput("查看当前页面")
+        vm.send()
+        advanceUntilIdle()
+
+        // Tool is still suspended on observationGate; Running ToolStep must already be visible in uiState!
+        val streamingAssistant = vm.uiState.value.messages.last { it.role == MessageRole.Assistant }
+        assertEquals(2, streamingAssistant.blocks.size)
+        val think1 = streamingAssistant.blocks[0] as MessageBlock.Thinking
+        assertTrue(think1.isClosed)
+        assertEquals("先查看当前页面", think1.text)
+        val step1Running = streamingAssistant.blocks[1] as MessageBlock.ToolStep
+        assertEquals(ToolStepStatus.Running, step1Running.status)
+        assertEquals("正在读取当前页面…", step1Running.summary)
+
+        // Complete the tool gate and let round 2 finish
+        gateway.observationGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        val allAssistants = vm.uiState.value.messages.filter { it.role == MessageRole.Assistant }
+        assertEquals(2, allAssistants.size)
+        val round1Step = allAssistants[0].blocks.filterIsInstance<MessageBlock.ToolStep>().single()
+        assertEquals(ToolStepStatus.Success, round1Step.status)
+        assertEquals("已读取当前页面", round1Step.summary)
+        val round2Blocks = allAssistants[1].blocks
+        assertTrue(round2Blocks[0] is MessageBlock.Thinking)
+        assertEquals("页面已就绪，准备回答", (round2Blocks[0] as MessageBlock.Thinking).text)
+        assertTrue(round2Blocks[1] is MessageBlock.Text)
+        assertEquals("已完成查看。", (round2Blocks[1] as MessageBlock.Text).text)
+        collection.cancel()
+    }
+
     private class RecoveryEffectAdapter(private val originalResolution: TaskEffectResolution) : TaskEffectAdapter {
         override val id = "test-submission"
         override val version = 1
@@ -4461,6 +4517,32 @@ class ChatTaskRuntimeTest {
             reasoningDurationMillis: Long?,
             replyPhase: com.flowchat.app.domain.model.ReplyPhase?
         ) {
+            updateMessageWithBlocks(id, content, status, reasoningContent, reasoningDurationMillis, replyPhase, blocks = null)
+        }
+
+        override suspend fun updateMessageBlocks(id: String, blocks: List<com.flowchat.app.domain.model.MessageBlock>) {
+            messages.forEach { (conversationId, conversationMessages) ->
+                val index = conversationMessages.indexOfFirst { it.id == id }
+                if (index >= 0) {
+                    conversationMessages[index] = conversationMessages[index].copy(
+                        blocks = blocks,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                    publishMessages(conversationId)
+                    return
+                }
+            }
+        }
+
+        override suspend fun updateMessageWithBlocks(
+            id: String,
+            content: String,
+            status: MessageStatus,
+            reasoningContent: String,
+            reasoningDurationMillis: Long?,
+            replyPhase: com.flowchat.app.domain.model.ReplyPhase?,
+            blocks: List<com.flowchat.app.domain.model.MessageBlock>?
+        ) {
             beforeUpdateMessage?.invoke(status)
             messages.forEach { (conversationId, conversationMessages) ->
                 val index = conversationMessages.indexOfFirst { it.id == id }
@@ -4473,6 +4555,7 @@ class ChatTaskRuntimeTest {
                         reasoningDurationMillis = reasoningDurationMillis
                             ?: current.reasoningDurationMillis,
                         replyPhase = replyPhase ?: current.replyPhase,
+                        blocks = blocks ?: current.blocks,
                         updatedAt = System.currentTimeMillis()
                     )
                     publishMessages(conversationId)

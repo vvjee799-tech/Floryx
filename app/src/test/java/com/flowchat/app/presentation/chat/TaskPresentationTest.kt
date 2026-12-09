@@ -72,12 +72,13 @@ class TaskPresentationTest {
         assertEquals(TaskDisplayPhase.Thinking, TaskPresentation.from(ended().copy(isStreaming = true, taskStopReason = "user_stopped")).phase)
     }
 
-    @Test fun stoppedPartialReplyRetainsItsContentAndAddsTheCauseOnce() {
+    @Test fun stoppedPartialReplyRetainsOnlyOriginalContentWithoutSystemicSuffix() {
         val text = stoppedTaskReply("已读取文件头。", true, true)
-        assertTrue(text.startsWith("已读取文件头。"))
-        assertTrue(text.contains("按你的要求停止"))
-        assertEquals(text, stoppedTaskReply(text, true, true))
-        assertFalse(stoppedTaskReply("", true, false).contains("按你的要求"))
+        assertEquals("已读取文件头。", text)
+        assertEquals("", stoppedTaskReply("", true, false))
+        assertFalse(text.contains("按你的要求停止"))
+        assertFalse(text.contains("处理已中断"))
+        assertFalse(stoppedTaskReply("", true, false).contains("处理已中断"))
     }
 
     @Test fun runningPhasesHideChatStatusCardWhileKeepingOverlayStatus() {
@@ -146,5 +147,37 @@ class TaskPresentationTest {
             assertTrue("Expected showStatus=true for ${presentation.phase}", presentation.showStatus)
             assertFalse("Expected showChatStatus=false for ${presentation.phase}", presentation.showChatStatus)
         }
+    }
+
+    @Test fun runningToolStepBlockProjectsUsingToolAndSemanticSummary() {
+        val state = ChatUiState(
+            currentConversation = conversation,
+            isStreaming = true,
+            messages = listOf(
+                Message(conversationId = conversation.id, role = MessageRole.User, content = "记笔记"),
+                Message(
+                    conversationId = conversation.id,
+                    role = MessageRole.Assistant,
+                    content = "",
+                    status = MessageStatus.Streaming,
+                    blocks = listOf(
+                        MessageBlock.Thinking("t1", "规划步骤", 500L, isClosed = true),
+                        MessageBlock.ToolStep(
+                            id = "s1",
+                            callId = "c1",
+                            toolName = "tap_ui_element",
+                            summary = "正在点击「新建笔记」…",
+                            status = ToolStepStatus.Running,
+                            startedAt = 42_000L
+                        )
+                    )
+                )
+            )
+        )
+        val presentation = TaskPresentation.from(state)
+        assertEquals(TaskDisplayPhase.UsingTool, presentation.phase)
+        assertEquals("tap_ui_element", presentation.activeTool)
+        assertEquals("正在点击「新建笔记」…", presentation.activeStepSummary)
+        assertEquals(42_000L, presentation.startedAt)
     }
 }

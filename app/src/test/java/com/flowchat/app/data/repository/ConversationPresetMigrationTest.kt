@@ -10,6 +10,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.flowchat.app.data.db.FlowChatDatabase
 import com.flowchat.app.data.db.MIGRATION_17_18
 import com.flowchat.app.data.db.MIGRATION_18_19
+import com.flowchat.app.data.db.MIGRATION_19_20
 import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -35,7 +36,7 @@ class ConversationPresetMigrationTest {
         val database = open(dbName)
         try {
             val sqlite = database.openHelper.writableDatabase
-            assertEquals(19, sqlite.version)
+            assertEquals(20, sqlite.version)
             assertEquals(before, snapshot(sqlite, excludePresetId = true))
             assertEquals(
                 setOf(
@@ -69,7 +70,7 @@ class ConversationPresetMigrationTest {
         val database = openFrom18(dbName)
         try {
             val sqlite = database.openHelper.writableDatabase
-            assertEquals(19, sqlite.version)
+            assertEquals(20, sqlite.version)
             val chatRepo = RoomChatRepository(database.conversationDao(), database.messageDao())
             val presetRepo = RoomConversationPresetRepository(database.conversationPresetDao(), null)
             val migratedChat = requireNotNull(chatRepo.getConversation("c1"))
@@ -214,7 +215,7 @@ class ConversationPresetMigrationTest {
             }
             val retried = open(dbName)
             try {
-                assertEquals(19, retried.openHelper.writableDatabase.version)
+                assertEquals(20, retried.openHelper.writableDatabase.version)
                 assertEquals(before, snapshot(retried.openHelper.writableDatabase, excludePresetId = true))
             } finally {
                 retried.close()
@@ -226,13 +227,13 @@ class ConversationPresetMigrationTest {
 
     private fun open(name: String, migration17To18: Migration = MIGRATION_17_18): FlowChatDatabase =
         Room.databaseBuilder(context, FlowChatDatabase::class.java, name)
-            .addMigrations(migration17To18, MIGRATION_18_19)
+            .addMigrations(migration17To18, MIGRATION_18_19, MIGRATION_19_20)
             .allowMainThreadQueries()
             .build()
 
     private fun openFrom18(name: String): FlowChatDatabase =
         Room.databaseBuilder(context, FlowChatDatabase::class.java, name)
-            .addMigrations(MIGRATION_18_19)
+            .addMigrations(MIGRATION_18_19, MIGRATION_19_20)
             .allowMainThreadQueries()
             .build()
 
@@ -323,7 +324,7 @@ class ConversationPresetMigrationTest {
                 buildList {
                     while (cursor.moveToNext()) {
                         add(cursor.columnNames.withIndex()
-                            .filter { !(excludePresetId && table == "conversations" && it.value == "presetId") }
+                            .filter { !(excludePresetId && ((table == "conversations" && it.value == "presetId") || (table == "messages" && it.value == "blocksJson"))) }
                             .associate { (index, column) ->
                                 column to if (cursor.isNull(index)) null else cursor.getString(index)
                             })

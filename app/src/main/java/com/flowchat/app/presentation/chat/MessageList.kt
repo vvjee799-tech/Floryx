@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.flowchat.app.R
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.presentation.common.pressFade
@@ -101,7 +102,9 @@ private fun ConversationMessageList(
     val isCompactHeight = configuration.screenHeightDp < 480
     val useSideJumpRail = isCompactHeight && configuration.screenWidthDp >= 480
     val displayMessages = remember(messages) { groupChatMessages(messages) }
-    val lastMessage = displayMessages.lastOrNull()?.message
+    val lastEntry = displayMessages.lastOrNull()
+    val lastMessage = lastEntry?.message
+    val lastBlock = lastEntry?.timelineBlocks?.lastOrNull()
     val activeReasoning = displayMessages.lastOrNull { it.reasoning?.status == MessageStatus.Streaming }?.reasoning
     var followLatest by remember { mutableStateOf(true) }
     val viewportTracker = remember { ViewportHeightTracker() }
@@ -139,7 +142,7 @@ private fun ConversationMessageList(
     }
     LaunchedEffect(messages.firstOrNull()?.id, hasOlderMessages) {
         loadingAnchor?.let { (id, offset) ->
-            val index = displayMessages.indexOfFirst { it.message.id == id }
+            val index = displayMessages.indexOfFirst { it.stableKey == id }
             if (index >= 0) listState.requestScrollToItem(index + if (hasOlderMessages) 1 else 0, -offset)
             loadingAnchor = null
         }
@@ -153,7 +156,7 @@ private fun ConversationMessageList(
         viewportTracker.previousImeBottom = currentImeBottom
         // When a soft keyboard shrinks a short viewport, snap past a top-clipped bubble if no full message remains visible.
         val visibleMessages = listState.layoutInfo.visibleItemsInfo
-            .filter { item -> displayMessages.any { it.message.id == item.key } }
+            .filter { item -> displayMessages.any { it.stableKey == item.key } }
             .map { VisibleMessageLayout(it.index, it.offset, it.size) }
         val snapIndex = resolveKeyboardShrinkSnapIndex(
             followLatest = followLatest,
@@ -168,7 +171,15 @@ private fun ConversationMessageList(
             listState.requestScrollToItem(snapIndex, 0)
         }
     }
-    LaunchedEffect(lastMessage?.id, lastMessage?.content, activeReasoning?.reasoningContent, followLatest, statusKey) {
+    LaunchedEffect(
+        lastMessage?.id,
+        lastMessage?.content,
+        activeReasoning?.reasoningContent,
+        lastEntry?.timelineBlocks?.size,
+        lastBlock,
+        followLatest,
+        statusKey
+    ) {
         if (followLatest && displayMessages.isNotEmpty()) {
             listState.requestScrollToItem(bottomAnchorIndex)
         }
@@ -223,7 +234,7 @@ private fun ConversationMessageList(
                         onClick = {
                             followLatest = false
                             val anchor = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
-                                displayMessages.any { it.message.id == item.key }
+                                displayMessages.any { it.stableKey == item.key }
                             }
                             loadingAnchor = anchor?.let { it.key.toString() to it.offset }
                             onLoadOlder()
@@ -239,9 +250,16 @@ private fun ConversationMessageList(
                     }
                 }
             }
-            items(displayMessages, key = { it.message.id }) { entry ->
-                if (entry.activity.isNotEmpty()) ReplyActivity(entry)
-                else MessageBubble(entry.message, assistantAvatarPath, userAvatarPath, showAvatars, entry.reasoning)
+            items(displayMessages, key = { it.stableKey }) { entry ->
+                when {
+                    entry.timelineBlocks.isNotEmpty() -> AssistantTimelineBubble(
+                        entry = entry,
+                        assistantAvatarPath = assistantAvatarPath,
+                        showAvatars = showAvatars
+                    )
+                    entry.activity.isNotEmpty() -> ReplyActivity(entry)
+                    else -> MessageBubble(entry.message, assistantAvatarPath, userAvatarPath, showAvatars, entry.reasoning)
+                }
             }
             if (statusContent != null) item(key = "task-status") { statusContent() }
             item(key = BottomMessageAnchorKey) { Spacer(Modifier.height(1.dp)) }

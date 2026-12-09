@@ -38,5 +38,50 @@ data class Message(
     val attachmentImagePath: String? = null,
     val attachmentMimeType: String? = null,
     val replyPhase: ReplyPhase = ReplyPhase.Answer,
-    val executionContext: String? = null
-)
+    val executionContext: String? = null,
+    val blocks: List<MessageBlock> = emptyList()
+) {
+    fun resolvedBlocks(): List<MessageBlock> {
+        if (blocks.isNotEmpty()) return blocks
+        return when (role) {
+            MessageRole.Assistant -> buildList {
+                if (reasoningContent.isNotBlank()) {
+                    add(
+                        MessageBlock.Thinking(
+                            id = "$id:thinking",
+                            text = reasoningContent,
+                            durationMillis = reasoningDurationMillis,
+                            isClosed = status != MessageStatus.Streaming || content.isNotBlank()
+                        )
+                    )
+                }
+                if (content.isNotBlank()) {
+                    add(
+                        MessageBlock.Text(
+                            id = "$id:text",
+                            text = content,
+                            phase = replyPhase
+                        )
+                    )
+                }
+            }
+            MessageRole.Tool -> {
+                val lines = content.lines()
+                val toolName = lines.firstOrNull().orEmpty()
+                val detail = lines.drop(1).joinToString("\n").takeIf { it.isNotBlank() }
+                listOf(
+                    MessageBlock.ToolStep(
+                        id = "$id:tool",
+                        callId = id,
+                        toolName = toolName,
+                        summary = "",
+                        detail = detail,
+                        status = status.toToolStepStatus(),
+                        startedAt = createdAt
+                    )
+                )
+            }
+            else -> emptyList()
+        }
+    }
+}

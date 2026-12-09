@@ -10,5 +10,6 @@ enum class FloatingTaskPhase {
 
 data class FloatingTaskProgress(
     val phase: FloatingTaskPhase,
-    val startedAt: Long? = null
+    val startedAt: Long? = null,
+    val statusDetail: String? = null
 )

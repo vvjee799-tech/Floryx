@@ -3,8 +3,10 @@ package com.flowchat.app.presentation.chat
 import com.flowchat.app.domain.chat.TaskServiceState
 import com.flowchat.app.domain.device.ExecutionDisplayState
 import com.flowchat.app.domain.device.RootRequestState
+import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
+import com.flowchat.app.domain.model.ToolStepStatus
 import com.flowchat.app.domain.terminal.CommandSnapshot
 
 /** A projection of existing task evidence. It never owns or changes execution state. */
@@ -19,7 +21,8 @@ data class TaskPresentation(
     val activeTool: String? = null,
     val startedAt: Long? = null,
     val resourceIssue: Boolean = false,
-    val commandTimedOut: Boolean = false
+    val commandTimedOut: Boolean = false,
+    val activeStepSummary: String? = null
 ) {
     val showStatus: Boolean get() = phase !in setOf(TaskDisplayPhase.Ready, TaskDisplayPhase.Finished) || resourceIssue
 
@@ -30,8 +33,14 @@ data class TaskPresentation(
             val messages = state.messages.filter { state.currentConversation == null || it.conversationId == state.currentConversation.id }
             val turn = messages.drop(messages.indexOfLast { it.role == MessageRole.User }.coerceAtLeast(0))
             val assistant = turn.lastOrNull { it.role == MessageRole.Assistant }
+            val activeStep = turn.asReversed()
+                .flatMap { it.resolvedBlocks().asReversed() }
+                .filterIsInstance<MessageBlock.ToolStep>()
+                .firstOrNull { it.status == ToolStepStatus.Running }
             val tool = turn.lastOrNull { it.role == MessageRole.Tool && it.status == MessageStatus.Streaming }
-            val activeTool = tool?.content?.lineSequence()?.firstOrNull()?.substringBefore(':')?.trim()?.takeIf { it.isNotEmpty() }
+            val activeTool = activeStep?.toolName?.substringBefore(':')?.trim()?.takeIf { it.isNotEmpty() }
+                ?: tool?.content?.lineSequence()?.firstOrNull()?.substringBefore(':')?.trim()?.takeIf { it.isNotEmpty() }
+            val activeSummary = activeStep?.summary?.takeIf { it.isNotBlank() }
             val start = turn.firstOrNull { it.role == MessageRole.User }?.createdAt
             val command = commands.firstOrNull { it.isRunning && start != null && it.createdAt >= start }
             val owner = state.currentConversation?.id
@@ -67,9 +76,11 @@ data class TaskPresentation(
                 assistant?.status == MessageStatus.Complete -> TaskDisplayPhase.Finished
                 else -> TaskDisplayPhase.Ready
             }
+            val stepStartedAt = activeStep?.startedAt?.takeIf { it > 0L }
             return TaskPresentation(phase, activeTool.takeIf { state.isStreaming },
-                (if (phase == TaskDisplayPhase.RunningCommand) command?.createdAt else tool?.createdAt ?: assistant?.createdAt ?: start)
-                    .takeIf { state.isStreaming }, resourceIssue, state.taskStopReason == "command_timeout")
+                (if (phase == TaskDisplayPhase.RunningCommand) command?.createdAt else stepStartedAt ?: tool?.createdAt ?: assistant?.createdAt ?: start)
+                    .takeIf { state.isStreaming }, resourceIssue, state.taskStopReason == "command_timeout",
+                activeSummary.takeIf { state.isStreaming })
         }
     }
 }
@@ -78,13 +89,4 @@ fun modelFailureReason(message: String): String = if (
     message.contains("timeout", ignoreCase = true) || message.contains("timed out", ignoreCase = true) || message.contains("超时")
 ) "model_timeout" else "model_failed"
 
-internal fun stoppedTaskReply(content: String, chinese: Boolean, userStopped: Boolean): String {
-    val ending = if (userStopped) {
-        if (chinese) "已按你的要求停止。已有内容已保留，后续步骤未继续执行。"
-        else "Stopped at your request. Existing results were kept; remaining steps were not continued."
-    } else {
-        if (chinese) "处理已中断。已有内容已保留，任务尚未完成。"
-        else "Processing was interrupted. Existing results were kept; the task is unfinished."
-    }
-    return if (content.endsWith(ending)) content else listOf(content, ending).filter { it.isNotBlank() }.joinToString("\n\n")
-}
+internal fun stoppedTaskReply(content: String, chinese: Boolean, userStopped: Boolean): String = content

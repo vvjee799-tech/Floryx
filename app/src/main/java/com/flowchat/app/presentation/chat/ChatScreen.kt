@@ -205,6 +205,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import com.flowchat.app.domain.provider.conversationModelNames
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -238,10 +239,14 @@ import com.flowchat.app.data.preferences.AppSettings
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.MemoryRecord
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.model.ProviderConfig
+import com.flowchat.app.domain.model.ReplyPhase
 import com.flowchat.app.domain.model.ThinkingEffort
+import com.flowchat.app.domain.model.ToolStepStatus
+import com.flowchat.app.domain.model.toMessageStatus
 import com.flowchat.app.domain.terminal.TerminalToolDefinitions
 import com.flowchat.app.domain.provider.ThinkingSupport
 import com.flowchat.app.data.attachment.AttachmentDocumentParser
@@ -679,14 +684,9 @@ fun ChatScreen(
                         startLabel = stringResource(R.string.new_chat),
                         appAppearance = appAppearance)
                 } else {
-                    val canRecover = !state.isStreaming && (state.taskBudgetPaused ||
-                        state.deviceTaskPaused || state.interruptedTask && state.taskStopReason != "ended_by_user")
                     MessageList(messages = state.messages, assistantAvatarPath = state.currentConversation?.assistantAvatarPath,
                         userAvatarPath = userAvatarPath, showAvatars = state.currentConversation?.showAvatars == true,
-                        modifier = Modifier.weight(1f), hasOlderMessages = state.hasOlderMessages, onLoadOlder = loadOlderMessages,
-                        statusKey = state.taskRunId?.takeIf { canRecover }, statusContent = if (canRecover) ({
-                            ChatRecoveryActions(state, viewModel)
-                        }) else null)
+                        modifier = Modifier.weight(1f), hasOlderMessages = state.hasOlderMessages, onLoadOlder = loadOlderMessages)
                 }
             }
         }
@@ -1554,7 +1554,7 @@ private fun flowTextFieldColors() = flowFieldColors()
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 internal fun MessageBubble(message: Message, assistantAvatarPath: String?, userAvatarPath: String?, showAvatars: Boolean, reasoning: Message?) {
-    if (message.role == MessageRole.Assistant && message.status == MessageStatus.Complete &&
+    if (message.role == MessageRole.Assistant && message.status in setOf(MessageStatus.Complete, MessageStatus.Stopped) &&
         message.content.isBlank() && message.reasoningContent.isBlank()) return
     if (message.role == MessageRole.Tool) {
         ToolCallBubble(message)
@@ -2024,6 +2024,700 @@ private fun attachmentErrorMessage(context: Context, error: Throwable): String =
 @Composable
 private fun StreamingJumpingDots(modifier: Modifier = Modifier) {
     BloomWaitingFlower(modifier = modifier.padding(vertical = 2.dp))
+}
+
+internal fun formatThinkingDuration(durationMillis: Long): String {
+    val safeMillis = durationMillis.coerceAtLeast(100L)
+    if (safeMillis >= 60_000L) {
+        val totalSeconds = safeMillis / 1000L
+        val minutes = totalSeconds / 60L
+        val seconds = totalSeconds % 60L
+        return if (seconds > 0L) "${minutes}m ${seconds}s" else "${minutes}m"
+    }
+    val tenths = ((safeMillis + 50L) / 100L).coerceAtLeast(1L)
+    return "${tenths / 10L}.${tenths % 10L}s"
+}
+
+@Composable
+internal fun AssistantTimelineBubble(
+    entry: DisplayChatMessage,
+    assistantAvatarPath: String?,
+    showAvatars: Boolean
+) {
+    val message = entry.message
+    val clipboardManager = LocalClipboardManager.current
+    var showMessageActions by remember { mutableStateOf(false) }
+    var showTextSelection by remember { mutableStateOf(false) }
+    val screenWidth = LocalConfiguration.current.screenWidthDp.dp
+    val isCompactHeight = LocalConfiguration.current.screenHeightDp < 480
+    val assistantMaxWidth = minOf(FlowLayout.ContentWidth - FlowLayout.Gutter * 2, screenWidth - FlowLayout.Gutter * 2)
+    val copyText = remember(entry.timelineBlocks, message.content) {
+        entry.timelineBlocks.filterIsInstance<MessageBlock.Text>()
+            .filter { it.phase == ReplyPhase.Answer }
+            .joinToString("\n\n") { it.text }
+            .ifBlank { message.content }
+    }
+    val messageActionsLabel = stringResource(R.string.message_actions)
+    val segments = remember(entry.timelineSegments, entry.timelineBlocks) {
+        entry.timelineSegments.ifEmpty { buildTimelineSegments(entry.timelineBlocks) }
+    }
+    val lastAnswerIndex = segments.indexOfLast { it is TimelineSegment.TextBlock && it.block.phase == ReplyPhase.Answer }
+    val lastSegment = segments.lastOrNull()
+    val showInterRoundWaiting = entry.isTurnStreaming && when (lastSegment) {
+        is TimelineSegment.ActivityGroup -> !lastSegment.isActive
+        is TimelineSegment.TextBlock -> lastSegment.block.phase == ReplyPhase.Commentary
+        null -> true
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.Start
+    ) {
+        if (showAvatars) {
+            AssistantAvatar(avatarPath = assistantAvatarPath, size = 38.dp)
+            Spacer(Modifier.height(6.dp))
+        }
+        Box(modifier = Modifier.widthIn(max = assistantMaxWidth)) {
+            Column(modifier = Modifier.widthIn(max = assistantMaxWidth)) {
+                segments.forEachIndexed { index, segment ->
+                    key(segment.stableId) {
+                        when (segment) {
+                            is TimelineSegment.ActivityGroup -> {
+                                ActivityGroupRow(
+                                    group = segment,
+                                    messageStopped = message.status == MessageStatus.Stopped,
+                                    maxWidth = assistantMaxWidth
+                                )
+                            }
+                            is TimelineSegment.TextBlock -> {
+                                val block = segment.block
+                                if (block.phase == ReplyPhase.Commentary) {
+                                    Column(Modifier.padding(vertical = if (isCompactHeight) 4.dp else 6.dp)) {
+                                        MarkdownContent(block.text)
+                                    }
+                                } else {
+                                    val isLastAnswer = index == lastAnswerIndex
+                                    val longPressModifier = if (copyText.isNotBlank()) {
+                                        Modifier.pointerInput(message.id, block.id) {
+                                            detectTapGestures(onLongPress = { showMessageActions = true })
+                                        }.semantics(mergeDescendants = true) {
+                                            onLongClick(label = messageActionsLabel) {
+                                                showMessageActions = true
+                                                true
+                                            }
+                                        }
+                                    } else {
+                                        Modifier
+                                    }
+                                    val answerCard: @Composable () -> Unit = {
+                                        Card(
+                                            modifier = Modifier.widthIn(min = 56.dp, max = assistantMaxWidth).then(longPressModifier),
+                                            shape = RoundedCornerShape(0.dp),
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = Color.Transparent,
+                                                contentColor = MaterialTheme.colorScheme.onBackground
+                                            ),
+                                            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                                        ) {
+                                            Column(Modifier.padding(vertical = if (isCompactHeight) 4.dp else 10.dp)) {
+                                                MarkdownContent(block.text)
+                                            }
+                                        }
+                                    }
+                                    val showActions = isLastAnswer && !entry.isTurnStreaming && copyText.isNotBlank()
+                                    if (showActions && isCompactHeight) {
+                                        Row(verticalAlignment = Alignment.Top) {
+                                            Box(Modifier.weight(1f, fill = false)) { answerCard() }
+                                            Spacer(Modifier.width(4.dp))
+                                            AssistantMessageActionBar(
+                                                messageId = message.id,
+                                                copyText = copyText,
+                                                onShowMore = { showMessageActions = true }
+                                            )
+                                        }
+                                    } else {
+                                        answerCard()
+                                        if (showActions) {
+                                            AssistantMessageActionBar(
+                                                messageId = message.id,
+                                                copyText = copyText,
+                                                onShowMore = { showMessageActions = true }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (showInterRoundWaiting) {
+                    StreamingJumpingDots(Modifier.padding(top = 4.dp))
+                }
+            }
+            DropdownMenu(
+                expanded = showMessageActions,
+                onDismissRequest = { showMessageActions = false }
+            ) {
+                FlowDropdownMenuItem(
+                    text = { Text(stringResource(R.string.copy_message)) },
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(copyText))
+                        showMessageActions = false
+                    }
+                )
+                FlowDropdownMenuItem(
+                    text = { Text(stringResource(R.string.select_text)) },
+                    onClick = {
+                        showMessageActions = false
+                        showTextSelection = true
+                    }
+                )
+            }
+        }
+    }
+
+    if (showTextSelection) {
+        AlertDialog(
+            onDismissRequest = { showTextSelection = false },
+            text = { SelectionContainer { Text(copyText) } },
+            confirmButton = {
+                TextButton(onClick = { showTextSelection = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AssistantMessageActionBar(
+    messageId: String,
+    copyText: String,
+    onShowMore: () -> Unit
+) {
+    val clipboardManager = LocalClipboardManager.current
+    var copied by remember(messageId) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1500)
+            copied = false
+        }
+    }
+    val copySurfaceColor by animateColorAsState(
+        targetValue = if (copied) MaterialTheme.colorScheme.tertiaryContainer else Color.Transparent,
+        animationSpec = tween(180),
+        label = "timelineCopySurface"
+    )
+    val copyContentColor by animateColorAsState(
+        targetValue = if (copied) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(180),
+        label = "timelineCopyTint"
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        val copyInteraction = remember { MutableInteractionSource() }
+        Surface(
+            onClick = {
+                clipboardManager.setText(AnnotatedString(copyText))
+                copied = true
+            },
+            shape = CircleShape,
+            color = copySurfaceColor,
+            contentColor = copyContentColor,
+            interactionSource = copyInteraction,
+            modifier = Modifier.heightIn(min = 36.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = if (copied) 10.dp else 8.dp, vertical = 6.dp)
+                    .pressFade(copyInteraction),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AnimatedContent(
+                    targetState = copied,
+                    transitionSpec = {
+                        (fadeIn(tween(150)) + scaleIn(initialScale = 0.78f, animationSpec = tween(180)))
+                            .togetherWith(fadeOut(tween(110)) + scaleOut(targetScale = 0.85f, animationSpec = tween(110)))
+                    },
+                    label = "timelineCopyIcon"
+                ) { isCopied ->
+                    Icon(
+                        imageVector = if (isCopied) Icons.Default.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = stringResource(if (isCopied) R.string.copied_message else R.string.copy_message),
+                        modifier = Modifier.size(18.dp),
+                        tint = copyContentColor
+                    )
+                }
+                AnimatedVisibility(
+                    visible = copied,
+                    enter = fadeIn(tween(160)) + expandHorizontally(tween(180)),
+                    exit = fadeOut(tween(130)) + shrinkHorizontally(tween(150))
+                ) {
+                    Text(
+                        text = stringResource(R.string.copied_message),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = copyContentColor
+                    )
+                }
+            }
+        }
+        FlowIconButton(onClick = onShowMore) {
+            Icon(Icons.Outlined.MoreHoriz, stringResource(R.string.message_actions), Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+internal fun ThinkingBlockRow(
+    block: MessageBlock.Thinking,
+    stopped: Boolean,
+    maxWidth: Dp
+) {
+    var userToggled by remember(block.id) { mutableStateOf<Boolean?>(null) }
+    val expanded = userToggled ?: !block.isClosed
+    val title = when {
+        stopped -> stringResource(R.string.thinking_stopped)
+        !block.isClosed -> stringResource(R.string.thinking_in_progress)
+        else -> stringResource(R.string.thinking_done_precise, formatThinkingDuration(block.durationMillis))
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val expandLabel = stringResource(if (expanded) R.string.thinking_collapse else R.string.thinking_expand)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "thinkingBlockChevron"
+    )
+    val quoteRuleColor = MaterialTheme.colorScheme.outlineVariant
+    Column(Modifier.widthIn(min = 160.dp, max = maxWidth)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    role = Role.Button,
+                    onClickLabel = expandLabel,
+                    onClick = { userToggled = !expanded }
+                )
+                .padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!block.isClosed) {
+                BloomSpinnerFlower(size = 17.dp)
+            } else {
+                BloomSettledMark(size = 16.dp, stopped = stopped)
+            }
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                Icons.Default.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp).pressFade(interactionSource).rotate(chevronRotation),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
+        ) {
+            if (!block.isClosed) {
+                val scrollState = rememberScrollState()
+                LaunchedEffect(block.text.length) {
+                    scrollState.scrollTo(scrollState.maxValue)
+                }
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 160.dp)
+                        .verticalScroll(scrollState)
+                        .padding(top = 2.dp, bottom = 8.dp)
+                        .drawBehind {
+                            drawLine(
+                                color = quoteRuleColor,
+                                start = Offset(0f, 2.dp.toPx()),
+                                end = Offset(0f, size.height - 2.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        .padding(start = 12.dp)
+                ) {
+                    Text(
+                        text = block.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                SelectionContainer {
+                    Text(
+                        text = block.text,
+                        modifier = Modifier
+                            .padding(top = 2.dp, bottom = 8.dp)
+                            .drawBehind {
+                                drawLine(
+                                    color = quoteRuleColor,
+                                    start = Offset(0f, 2.dp.toPx()),
+                                    end = Offset(0f, size.height - 2.dp.toPx()),
+                                    strokeWidth = 1.5.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                            }
+                            .padding(start = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ToolStepBlockRow(block: MessageBlock.ToolStep) {
+    var detailExpanded by remember(block.id) { mutableStateOf(false) }
+    val status = block.status.toMessageStatus()
+    val fallbackTitleRes = when (block.status) {
+        ToolStepStatus.Running -> R.string.tool_action_running
+        ToolStepStatus.Success -> R.string.tool_action_complete
+        ToolStepStatus.Cancelled -> R.string.tool_action_cancelled
+        ToolStepStatus.Failed -> R.string.tool_action_failed
+    }
+    val labelText = block.summary.ifBlank {
+        stringResource(fallbackTitleRes, localizedToolAction(block.toolName))
+    }
+    val detail = block.detail?.takeIf { it.isNotBlank() }
+    val interactionSource = remember { MutableInteractionSource() }
+    val expandLabel = stringResource(if (detailExpanded) R.string.thinking_collapse else R.string.thinking_expand)
+    val accentColor = when (block.status) {
+        ToolStepStatus.Running -> MaterialTheme.colorScheme.primary
+        ToolStepStatus.Success -> MaterialTheme.colorScheme.tertiary
+        ToolStepStatus.Cancelled -> MaterialTheme.colorScheme.onSurfaceVariant
+        ToolStepStatus.Failed -> MaterialTheme.colorScheme.error
+    }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (detailExpanded) 180f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "toolStepChevron"
+    )
+    Column(Modifier.widthIn(max = 560.dp)) {
+        val toggleDetails = if (detail != null) {
+            Modifier.clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = expandLabel,
+                onClick = { detailExpanded = !detailExpanded }
+            )
+        } else {
+            Modifier
+        }
+        Row(
+            modifier = Modifier.heightIn(min = 40.dp).then(toggleDetails).padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BloomToolStatusIndicator(status = status, accentColor = accentColor)
+            Text(
+                text = labelText,
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (block.status == ToolStepStatus.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (detail != null) {
+                Icon(
+                    Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp).pressFade(interactionSource).rotate(chevronRotation),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (block.status == ToolStepStatus.Running && block.toolName == TerminalToolDefinitions.Run) {
+            Regex("elapsed=(\\d+)s").find(detail.orEmpty())?.groupValues?.get(1)?.toLongOrNull()?.let { seconds ->
+                Text(
+                    stringResource(R.string.tool_running_elapsed, seconds),
+                    modifier = Modifier.padding(start = 24.dp, bottom = 3.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (detail != null) {
+            AnimatedVisibility(
+                visible = detailExpanded,
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130))
+            ) {
+                Text(
+                    text = localizedDeviceToolDetail(detail),
+                    modifier = Modifier.padding(start = 24.dp, bottom = 8.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ActivityGroupRow(
+    group: TimelineSegment.ActivityGroup,
+    messageStopped: Boolean,
+    maxWidth: Dp
+) {
+    val toolSteps = group.toolSteps
+    val quoteRuleColor = MaterialTheme.colorScheme.outlineVariant
+    if (toolSteps.isEmpty()) {
+        val thinkingBlocks = group.thinkingBlocks
+        if (thinkingBlocks.size == 1) {
+            val single = thinkingBlocks.single()
+            ThinkingBlockRow(
+                block = single,
+                stopped = messageStopped && !single.isClosed,
+                maxWidth = maxWidth
+            )
+            return
+        }
+        var expanded by remember(group.stableId) { mutableStateOf(false) }
+        val activeThinking = group.activeThinking
+        val stopped = messageStopped && activeThinking != null
+        val totalMillis = thinkingBlocks.sumOf { it.durationMillis.coerceAtLeast(0L) }
+        val title = when {
+            stopped -> stringResource(R.string.thinking_stopped)
+            activeThinking != null -> stringResource(R.string.thinking_in_progress)
+            else -> stringResource(R.string.thinking_done_precise, formatThinkingDuration(totalMillis))
+        }
+        val interactionSource = remember { MutableInteractionSource() }
+        val expandLabel = stringResource(if (expanded) R.string.thinking_collapse else R.string.thinking_expand)
+        val chevronRotation by animateFloatAsState(
+            targetValue = if (expanded) 180f else 0f,
+            animationSpec = tween(220, easing = FastOutSlowInEasing),
+            label = "thinkingGroupChevron"
+        )
+        Column(Modifier.widthIn(min = 160.dp, max = maxWidth)) {
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 34.dp)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClickLabel = expandLabel,
+                        onClick = { expanded = !expanded }
+                    )
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (activeThinking != null && !messageStopped) {
+                    BloomSpinnerFlower(size = 16.dp)
+                } else {
+                    BloomSettledMark(size = 16.dp, stopped = stopped)
+                }
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                    Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp).pressFade(interactionSource).rotate(chevronRotation),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .padding(top = 2.dp, bottom = 6.dp)
+                        .drawBehind {
+                            drawLine(
+                                color = quoteRuleColor,
+                                start = Offset(0f, 2.dp.toPx()),
+                                end = Offset(0f, size.height - 2.dp.toPx()),
+                                strokeWidth = 1.5.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        .padding(start = 12.dp)
+                ) {
+                    group.blocks.forEach { block ->
+                        key(block.id) {
+                            if (block is MessageBlock.Thinking) {
+                                ThinkingBlockRow(
+                                    block = block,
+                                    stopped = messageStopped && !block.isClosed,
+                                    maxWidth = maxWidth
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    var expanded by remember(group.stableId) { mutableStateOf(false) }
+    val activeTool = group.activeToolStep
+    val activeThinking = group.activeThinking
+    val headlineTool = activeTool ?: group.lastToolStep!!
+    val showingLiveThinking = activeTool == null && activeThinking != null && !messageStopped
+    val fallbackTitleRes = when (headlineTool.status) {
+        ToolStepStatus.Running -> R.string.tool_action_running
+        ToolStepStatus.Success -> R.string.tool_action_complete
+        ToolStepStatus.Cancelled -> R.string.tool_action_cancelled
+        ToolStepStatus.Failed -> R.string.tool_action_failed
+    }
+    val headlineText = if (showingLiveThinking) {
+        stringResource(R.string.thinking_in_progress)
+    } else {
+        headlineTool.summary.ifBlank {
+            stringResource(fallbackTitleRes, localizedToolAction(headlineTool.toolName))
+        }
+    }
+    val accentColor = when (headlineTool.status) {
+        ToolStepStatus.Running -> MaterialTheme.colorScheme.primary
+        ToolStepStatus.Success -> MaterialTheme.colorScheme.tertiary
+        ToolStepStatus.Cancelled -> MaterialTheme.colorScheme.onSurfaceVariant
+        ToolStepStatus.Failed -> MaterialTheme.colorScheme.error
+    }
+    val singleDetail = headlineTool.detail?.takeIf { it.isNotBlank() }
+    val canExpand = group.blocks.size > 1 || singleDetail != null
+    val interactionSource = remember { MutableInteractionSource() }
+    val expandLabel = stringResource(if (expanded) R.string.thinking_collapse else R.string.thinking_expand)
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(220, easing = FastOutSlowInEasing),
+        label = "activityGroupChevron"
+    )
+    Column(Modifier.widthIn(max = maxWidth)) {
+        val toggleDetails = if (canExpand) {
+            Modifier.clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = expandLabel,
+                onClick = { expanded = !expanded }
+            )
+        } else {
+            Modifier
+        }
+        Row(
+            modifier = Modifier.heightIn(min = 34.dp).then(toggleDetails).padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (showingLiveThinking) {
+                BloomSpinnerFlower(size = 16.dp)
+            } else {
+                BloomToolStatusIndicator(
+                    status = headlineTool.status.toMessageStatus(),
+                    accentColor = accentColor
+                )
+            }
+            Text(
+                text = headlineText,
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (!showingLiveThinking && headlineTool.status == ToolStepStatus.Failed) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (canExpand) {
+                Icon(
+                    Icons.Default.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp).pressFade(interactionSource).rotate(chevronRotation),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (!expanded && activeTool?.toolName == TerminalToolDefinitions.Run) {
+            Regex("elapsed=(\\d+)s").find(activeTool.detail.orEmpty())?.groupValues?.get(1)?.toLongOrNull()?.let { seconds ->
+                Text(
+                    stringResource(R.string.tool_running_elapsed, seconds),
+                    modifier = Modifier.padding(start = 24.dp, bottom = 3.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (canExpand) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130))
+            ) {
+                if (group.blocks.size == 1 && singleDetail != null) {
+                    Surface(
+                        modifier = Modifier.padding(start = 24.dp, bottom = 8.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = localizedDeviceToolDetail(singleDetail),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .padding(start = 8.dp, top = 2.dp, bottom = 6.dp)
+                            .drawBehind {
+                                drawLine(
+                                    color = quoteRuleColor,
+                                    start = Offset(0f, 2.dp.toPx()),
+                                    end = Offset(0f, size.height - 2.dp.toPx()),
+                                    strokeWidth = 1.5.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                            }
+                            .padding(start = 12.dp)
+                    ) {
+                        group.blocks.forEach { block ->
+                            key(block.id) {
+                                when (block) {
+                                    is MessageBlock.Thinking -> {
+                                        ThinkingBlockRow(
+                                            block = block,
+                                            stopped = messageStopped && !block.isClosed,
+                                            maxWidth = maxWidth
+                                        )
+                                    }
+                                    is MessageBlock.ToolStep -> {
+                                        ToolStepBlockRow(block = block)
+                                    }
+                                    is MessageBlock.Text -> Unit
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)

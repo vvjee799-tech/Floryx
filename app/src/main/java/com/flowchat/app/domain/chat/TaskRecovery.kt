@@ -1,9 +1,11 @@
 package com.flowchat.app.domain.chat
 
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.model.ReplyPhase
+import com.flowchat.app.domain.model.ToolStepStatus
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -25,16 +27,27 @@ object TaskRecovery {
         if (message.role !in setOf(MessageRole.Assistant, MessageRole.Tool)) return message
         val context = interruptUnconfirmedSteps(message.executionContext)
         val hasPendingStep = context != message.executionContext
-        if (message.status !in setOf(MessageStatus.Pending, MessageStatus.Streaming) && !hasPendingStep) return message
+        val recoveredBlocks = recoverBlocks(message.blocks)
+        val hasPendingBlock = recoveredBlocks != message.blocks
+        val needsInterruption = message.status in setOf(MessageStatus.Pending, MessageStatus.Streaming) ||
+            hasPendingStep || hasPendingBlock
+        if (!needsInterruption) return message
         val chinese = isChinese(latestUserText.orEmpty())
         val notice = when (message.role) {
             MessageRole.Tool -> if (chinese) ChineseToolNotice else EnglishToolNotice
             else -> if (chinese) ChineseAssistantNotice else EnglishAssistantNotice
         }
+        val finalContent = appendNotice(message.content, notice)
+        val finalBlocks = if (message.role == MessageRole.Assistant) {
+            appendNoticeToBlocks(recoveredBlocks, notice, message.id)
+        } else {
+            recoveredBlocks
+        }
         return message.copy(
-            content = appendNotice(message.content, notice),
+            content = finalContent,
             status = if (message.role == MessageRole.Tool) MessageStatus.Cancelled else MessageStatus.Stopped,
             executionContext = context,
+            blocks = finalBlocks,
             updatedAt = now
         )
     }
@@ -52,7 +65,8 @@ object TaskRecovery {
         if (turn.any { it.role == MessageRole.Assistant && it.replyPhase == ReplyPhase.Answer &&
                 it.status == MessageStatus.Complete }) return false
         return turn.any { it.role == MessageRole.Assistant &&
-            it.status in setOf(MessageStatus.Stopped, MessageStatus.Cancelled, MessageStatus.Failed) } ||
+            (it.status in setOf(MessageStatus.Stopped, MessageStatus.Cancelled, MessageStatus.Failed) ||
+                it.blocks.any { block -> block is MessageBlock.ToolStep && block.status == ToolStepStatus.Cancelled }) } ||
             turn.any { it.role == MessageRole.Tool && it.status == MessageStatus.Cancelled }
     }
 
@@ -81,6 +95,31 @@ object TaskRecovery {
         if (content.isBlank()) notice else content.trimEnd() + "\n\n" + notice
 
     private fun isChinese(text: String): Boolean = text.any { it in '\u3400'..'\u9fff' }
+
+    private fun recoverBlocks(blocks: List<MessageBlock>): List<MessageBlock> {
+        if (blocks.isEmpty()) return blocks
+        return blocks.map { block ->
+            when (block) {
+                is MessageBlock.Thinking -> if (block.isClosed) block else block.copy(isClosed = true)
+                is MessageBlock.ToolStep -> if (block.status == ToolStepStatus.Running) {
+                    block.copy(status = ToolStepStatus.Cancelled)
+                } else block
+                is MessageBlock.Text -> block
+            }
+        }
+    }
+
+    private fun appendNoticeToBlocks(blocks: List<MessageBlock>, notice: String, messageId: String): List<MessageBlock> {
+        if (blocks.isEmpty()) return blocks
+        val lastTextIndex = blocks.indexOfLast { it is MessageBlock.Text }
+        if (lastTextIndex >= 0 && lastTextIndex == blocks.lastIndex) {
+            val last = blocks[lastTextIndex] as MessageBlock.Text
+            return blocks.toMutableList().apply {
+                set(lastTextIndex, last.copy(text = appendNotice(last.text, notice)))
+            }
+        }
+        return blocks + MessageBlock.Text(id = "$messageId:recovery", text = notice, phase = ReplyPhase.Answer)
+    }
 
     private fun interruptUnconfirmedSteps(context: String?): String? {
         if (context.isNullOrBlank()) return context

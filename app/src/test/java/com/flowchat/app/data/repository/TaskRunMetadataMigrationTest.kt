@@ -11,6 +11,7 @@ import com.flowchat.app.data.db.FlowChatDatabase
 import com.flowchat.app.data.db.MIGRATION_16_17
 import com.flowchat.app.data.db.MIGRATION_17_18
 import com.flowchat.app.data.db.MIGRATION_18_19
+import com.flowchat.app.data.db.MIGRATION_19_20
 import com.flowchat.app.data.task.TaskRunJournal
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -34,7 +35,7 @@ class TaskRunMetadataMigrationTest {
             val run = requireNotNull(database.taskRunDao().get("legacy-run"))
             assertNull(run.metadataJson)
             val sqlite = database.openHelper.writableDatabase
-            assertEquals(19, sqlite.version)
+            assertEquals(20, sqlite.version)
             assertEquals(before, snapshot(sqlite))
             assertTrue(columns(sqlite, "task_runs").contains("metadataJson"))
             assertTrue(columns(sqlite, "conversations").contains("presetId"))
@@ -130,7 +131,7 @@ class TaskRunMetadataMigrationTest {
             val retried = open(name)
             try {
                 assertNull(retried.taskRunDao().get("legacy-run")!!.metadataJson)
-                assertEquals(19, retried.openHelper.writableDatabase.version)
+                assertEquals(20, retried.openHelper.writableDatabase.version)
                 assertEquals(before, snapshot(retried.openHelper.writableDatabase))
             } finally {
                 retried.close()
@@ -142,7 +143,7 @@ class TaskRunMetadataMigrationTest {
 
     private fun open(name: String, migration: Migration = MIGRATION_16_17): FlowChatDatabase =
         Room.databaseBuilder(context, FlowChatDatabase::class.java, name)
-            .addMigrations(migration, MIGRATION_17_18, MIGRATION_18_19).allowMainThreadQueries().build()
+            .addMigrations(migration, MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20).allowMainThreadQueries().build()
 
     @Test fun latestRunSurvivesClockRollback() = runTest {
         val name = "r4-clock.db"
@@ -207,7 +208,7 @@ class TaskRunMetadataMigrationTest {
             db.query("SELECT * FROM `$table` ORDER BY id").use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
-                        add(cursor.columnNames.withIndex().filter { it.value != "metadataJson" && it.value != "presetId" }.associate { (index, column) ->
+                        add(cursor.columnNames.withIndex().filter { it.value != "metadataJson" && it.value != "presetId" && it.value != "blocksJson" }.associate { (index, column) ->
                             column to if (cursor.isNull(index)) null else cursor.getString(index)
                         })
                     }

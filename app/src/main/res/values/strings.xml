@@ -175,6 +175,7 @@
     <string name="thinking_in_progress">Thinking...</string>
     <string name="thinking_stopped">Stopped</string>
     <string name="thinking_done">Thought for %1$d sec</string>
+    <string name="thinking_done_precise">Thought for %1$s</string>
     <string name="thinking_expand">Expand</string>
     <string name="thinking_collapse">Collapse</string>
     <string name="upload_file">Add image or file</string>

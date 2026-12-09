@@ -2,8 +2,10 @@ package com.flowchat.app.presentation.overlay
 
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
+import com.flowchat.app.domain.model.ToolStepStatus
 import com.flowchat.app.presentation.chat.ChatUiState
 import com.flowchat.app.presentation.chat.DeviceActionConfirmationUi
 import com.flowchat.app.domain.terminal.CommandSnapshot
@@ -226,5 +228,36 @@ class FloatingAssistantBridgeTest {
         bridge.setExternalPanelYieldHandler(null)
         bridge.ensureExternalPanelYielded("conv-2")
         assertEquals(listOf("conv-1"), seen)
+    }
+
+    @Test fun runningToolStepPropagatesSemanticStatusDetailToFloatingProgress() {
+        val state = ChatUiState(
+            currentConversation = Conversation(id = "c", providerId = "p", modelName = "m"),
+            isStreaming = true,
+            messages = listOf(
+                Message(conversationId = "c", role = MessageRole.User, content = "写入待办"),
+                Message(
+                    conversationId = "c",
+                    role = MessageRole.Assistant,
+                    content = "",
+                    status = MessageStatus.Streaming,
+                    blocks = listOf(
+                        MessageBlock.ToolStep(
+                            id = "s1",
+                            callId = "call-1",
+                            toolName = "open_app",
+                            summary = "正在打开「原子笔记」…",
+                            status = ToolStepStatus.Running,
+                            startedAt = 1_500L
+                        )
+                    )
+                )
+            )
+        )
+        val overlay = FloatingAssistantState.from(state)
+        assertEquals("open_app", overlay.activeToolName)
+        assertEquals(FloatingTaskPhase.UsingTool, overlay.progress?.phase)
+        assertEquals("正在打开「原子笔记」…", overlay.progress?.statusDetail)
+        assertEquals(1_500L, overlay.progress?.startedAt)
     }
 }

@@ -56,25 +56,22 @@ class DeviceTaskControlTest {
         assertEquals(1, lateCloses)
         assertNotEquals(first.id, second.id)
     }
-    @Test fun returningToFlowChatLatchesTakeoverUntilAnExplicitNewTask() {
+    @Test fun returningToFlowChatDoesNotInterruptAnActivePhoneTask() {
         val control = DeviceTaskControl()
         control.setAppInForeground(true)
         val first = control.begin()
         control.arm(first)
-        control.setAppInForeground(true) // onStart followed by onResume is not a return.
+        control.setAppInForeground(true) // onStart followed by onResume.
         assertFalse(first.interrupted)
         control.setAppInForeground(false)
         control.setAppInForeground(true)
-        control.setAppInForeground(false) // Leaving again must not resume the old task.
-        assertTrue(first.interrupted)
-        assertThrows(CancellationException::class.java) { control.checkCanAct(first) }
-        val resumed = control.begin()
-        control.arm(resumed)
-        control.checkCanAct(resumed)
-        assertThrows(CancellationException::class.java) { control.checkCanAct(first) }
+        control.setAppInForeground(false)
+        assertFalse(first.interrupted)
+        assertEquals(0L, control.controlChanges.value)
+        control.checkCanAct(first)
     }
 
-    @Test fun aColdAssistantTaskYieldsWhenTheFullAppFirstOpensButPanelVisibilityDoesNotTakeOver() {
+    @Test fun coldAssistantTaskAndPanelVisibilityKeepRunningWhenTheFullAppOpens() {
         val control = DeviceTaskControl()
         val bridge = com.flowchat.app.presentation.overlay.FloatingAssistantBridge(control)
         val task = control.begin()
@@ -86,18 +83,20 @@ class DeviceTaskControlTest {
         assertEquals(0, bridge.assistantPanels.value)
         assertFalse(task.interrupted)
         bridge.setAppInForeground(true)
-        assertTrue(task.interrupted)
-        assertThrows(CancellationException::class.java) { control.checkCanAct(task) }
+        assertTrue(bridge.appInForeground.value)
+        assertFalse(task.interrupted)
+        control.checkCanAct(task)
     }
 
-    @Test fun returningWhileTheModelIsStillPlanningBlocksItsLateFirstAction() {
+    @Test fun returningWhileTheModelIsStillPlanningAllowsItsFirstAction() {
         val control = DeviceTaskControl()
         val task = control.begin()
         control.setAppInForeground(false)
         control.setAppInForeground(true)
-        assertFalse(task.interrupted) // Ordinary chat is unaffected until it asks to operate the phone.
-        assertThrows(CancellationException::class.java) { control.arm(task) }
-        assertTrue(task.interrupted)
+        assertFalse(task.interrupted)
+        control.arm(task)
+        assertFalse(task.interrupted)
+        control.checkCanAct(task)
     }
 
     @Test fun finishingAnOldRunCannotClearTheResumedTaskOrAllowItsQueuedActions() {
@@ -127,15 +126,15 @@ class DeviceTaskControlTest {
         assertThrows(CancellationException::class.java) { control.checkCanAct(active) }
     }
 
-    @Test fun preparedTaskCannotActivateAfterTheUserReturned() {
+    @Test fun preparedTaskStillActivatesAfterTheUserReturnedToForeground() {
         val control = DeviceTaskControl()
         val waiting = control.prepare()
         control.setAppInForeground(false)
         control.setAppInForeground(true)
 
-        assertThrows(CancellationException::class.java) { control.activate(waiting) }
-        assertTrue(waiting.interrupted)
-        assertNull(control.currentTask)
+        control.activate(waiting)
+        assertFalse(waiting.interrupted)
+        assertSame(waiting, control.currentTask)
     }
 
     @Test fun finishingAnUnactivatedTaskCannotCloseTheCurrentTask() {
@@ -151,7 +150,7 @@ class DeviceTaskControlTest {
         assertThrows(CancellationException::class.java) { control.activate(waiting) }
     }
 
-    @Test fun returningForConfirmationKeepsTheTaskActiveButLaterReturnsStillTakeOver() = runTest {
+    @Test fun returningForConfirmationAndLaterReturnsKeepTheTaskActive() = runTest {
         val control = DeviceTaskControl()
         val task = control.begin()
         control.arm(task)
@@ -161,19 +160,19 @@ class DeviceTaskControlTest {
             assertFalse(task.interrupted)
             control.checkCanAct(task)
         }
-        control.arm(task) // The confirmation return must not invalidate the next phone action.
-        assertEquals(1L, control.controlChanges.value)
+        control.arm(task)
+        assertEquals(0L, control.controlChanges.value)
         control.setAppInForeground(false)
         control.setAppInForeground(true)
-        assertTrue(task.interrupted)
-        assertThrows(CancellationException::class.java) { control.checkCanAct(task) }
+        assertFalse(task.interrupted)
+        control.checkCanAct(task)
     }
 
     @Test fun aConfirmationCannotUndoAnEarlierTakeover() = runTest {
         val control = DeviceTaskControl()
         val task = control.begin()
-        control.setAppInForeground(false)
-        control.setAppInForeground(true)
+        control.arm(task)
+        assertTrue(control.requestUserTakeover())
         var requested = false
         try {
             control.withUserConfirmation(task) { requested = true }
@@ -192,8 +191,7 @@ class DeviceTaskControlTest {
             control.withUserConfirmation(task) { gate.await() }
         }
         waiting.cancelAndJoin()
-        control.setAppInForeground(false)
-        control.setAppInForeground(true)
+        assertTrue(control.requestUserTakeover())
         assertTrue(task.interrupted)
     }
 
@@ -203,8 +201,7 @@ class DeviceTaskControlTest {
         control.withUserConfirmation(old) {
             val replacement = control.begin()
             control.arm(replacement)
-            control.setAppInForeground(false)
-            control.setAppInForeground(true)
+            assertTrue(control.requestUserTakeover())
             assertTrue(replacement.interrupted)
             assertThrows(CancellationException::class.java) { control.checkCanAct(old) }
         }

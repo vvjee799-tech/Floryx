@@ -1,6 +1,8 @@
 package com.flowchat.app.presentation.chat
 
 import com.flowchat.app.domain.model.ChatDelta
+import com.flowchat.app.domain.model.MessageBlock
+import com.flowchat.app.domain.model.ReplyPhase
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -13,7 +15,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal data class ReplySnapshot(val content: String, val reasoning: String, val reasoningMillis: Long)
+internal data class ReplySnapshot(
+    val content: String,
+    val reasoning: String,
+    val reasoningMillis: Long,
+    val blocks: List<MessageBlock> = emptyList()
+)
 internal data class LiveReply(val id: String, val snapshot: ReplySnapshot)
 
 /** Confined to the caller's dispatcher. Network fragments never wait for a database write. */
@@ -22,12 +29,19 @@ internal class StreamingReplyWriter(
     reasoning: String,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
     private val uiIntervalMillis: Long = 50,
-    private val persistIntervalMillis: Long = 350
+    private val persistIntervalMillis: Long = 350,
+    private val reducer: MessageBlockReducer = MessageBlockReducer(
+        initialBlocks = buildList {
+            if (reasoning.isNotEmpty()) {
+                add(MessageBlock.Thinking("init:think:0", reasoning, 0L, isClosed = content.isNotEmpty()))
+            }
+            if (content.isNotEmpty()) {
+                add(MessageBlock.Text("init:text:1", content, ReplyPhase.Answer))
+            }
+        },
+        clock = clock
+    )
 ) {
-    private val content = StringBuilder(content)
-    private val reasoning = StringBuilder(reasoning)
-    private var reasoningStarted: Long? = null
-    private var reasoningUpdated: Long? = null
     private var revision = 0L
     private var publishedRevision = -1L
     private var persistedRevision = -1L
@@ -65,12 +79,14 @@ internal class StreamingReplyWriter(
         }
         try {
             source.buffer(64).collect { delta ->
+                val now = clock()
                 when (delta) {
-                    is ChatDelta.Content -> { content.append(delta.text); revision++ }
-                    is ChatDelta.Reasoning -> { recordReasoning(); reasoning.append(delta.text); revision++ }
+                    is ChatDelta.Content -> { reducer.onTextDelta(delta.text, now = now); revision++ }
+                    is ChatDelta.Reasoning -> { reducer.onReasoningDelta(delta.text, now = now); revision++ }
                     is ChatDelta.FullResponse -> {
-                        recordReasoning()
-                        reasoning.append(delta.reasoningText); content.append(delta.contentText); revision++
+                        reducer.onReasoningDelta(delta.reasoningText, now = now)
+                        reducer.onTextDelta(delta.contentText, now = now)
+                        revision++
                     }
                     else -> { flush(final = true); onEvent(delta) }
                 }
@@ -83,11 +99,5 @@ internal class StreamingReplyWriter(
         snapshot(clock())
     }
 
-    private fun recordReasoning() {
-        val now = clock()
-        if (reasoningStarted == null) reasoningStarted = now
-        reasoningUpdated = now
-    }
-    private fun snapshot(now: Long) = ReplySnapshot(content.toString(), reasoning.toString(),
-        reasoningStarted?.let { ((reasoningUpdated ?: now) - it).coerceAtLeast(0) } ?: 0)
+    private fun snapshot(now: Long) = reducer.snapshot(now)
 }

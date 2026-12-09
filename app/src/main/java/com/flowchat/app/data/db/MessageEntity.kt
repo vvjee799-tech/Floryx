@@ -7,6 +7,7 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageBlocksCodec
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 
@@ -38,7 +39,8 @@ data class MessageEntity(
     val attachmentImagePath: String? = null,
     val attachmentMimeType: String? = null,
     @ColumnInfo(defaultValue = "'Answer'") val replyPhase: String = ReplyPhase.Answer.name,
-    val executionContext: String? = null
+    val executionContext: String? = null,
+    val blocksJson: String? = null
 )
 
 fun MessageEntity.toDomain(): Message = Message(
@@ -57,7 +59,8 @@ fun MessageEntity.toDomain(): Message = Message(
     attachmentImagePath = attachmentImagePath,
     attachmentMimeType = attachmentMimeType,
     replyPhase = runCatching { ReplyPhase.valueOf(replyPhase) }.getOrDefault(ReplyPhase.Answer),
-    executionContext = executionContext
+    executionContext = executionContext,
+    blocks = MessageBlocksCodec.decode(blocksJson)
 )
 
 fun Message.toEntity(): MessageEntity = MessageEntity(
@@ -76,5 +79,6 @@ fun Message.toEntity(): MessageEntity = MessageEntity(
     attachmentImagePath = attachmentImagePath,
     attachmentMimeType = attachmentMimeType,
     replyPhase = replyPhase.name,
-    executionContext = executionContext
+    executionContext = executionContext,
+    blocksJson = MessageBlocksCodec.encode(blocks)
 )

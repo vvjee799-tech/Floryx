@@ -8,7 +8,7 @@
   - Separate command exit status, resource cleanup verification, and business-goal completion.
   - Workspace operations use bounded byte-range reading/searching and SHA-256 verification on write-back, keeping conflict copies rather than silently overwriting modified user files.
   - Password, payment, and `FLAG_SECURE` screens are strictly blocked from capture and automated control.
-- **Single Task Spine**: Chat, system assistant, floating overlay, and sharing entries share one task-run state machine and persistent checkpoint/budget tracking (`FlowChatDatabase` v19).
+- **Single Task Spine**: Chat, system assistant, floating overlay, and sharing entries share one task-run state machine and persistent checkpoint/budget tracking (`FlowChatDatabase` v20).
 
 ## Build & Verification Conventions
 
