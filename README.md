@@ -27,6 +27,10 @@
   <a href="#feedback">反馈与联系</a>
 </p>
 
+<p align="center">
+  <img src="docs/assets/floryx-demo.gif" alt="Floryx 1.3.0 演示动图" width="760" />
+</p>
+
 ---
 
 <a id="overview"></a>
