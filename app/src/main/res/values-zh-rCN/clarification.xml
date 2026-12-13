@@ -1,0 +1,21 @@
+<resources>
+    <string name="ask_single">单选</string>
+    <string name="ask_multi">可多选</string>
+    <string name="ask_recommended">推荐</string>
+    <string name="ask_fold">收起问题</string>
+    <string name="ask_resume">继续回答</string>
+    <string name="ask_empty">尚未回答</string>
+    <string name="ask_draft">草稿 · %1$s</string>
+    <string name="ask_note">有补充要求？写在这里</string>
+    <string name="ask_custom">也可以直接写下你的想法</string>
+    <string name="ask_erase">清空文字</string>
+    <string name="ask_later">稍后回答</string>
+    <string name="ask_back">上一步</string>
+    <string name="ask_next">下一步</string>
+    <string name="ask_submit">提交回答</string>
+    <string name="ask_count">已选 %1$d 项</string>
+    <string name="ask_custom_used">使用自填回答</string>
+    <string name="ask_choose">请选择或手写回答</string>
+    <string name="ask_open">打开会话继续回答</string>
+    <string name="ask_write">直接作答</string>
+</resources>

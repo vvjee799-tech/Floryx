@@ -9,6 +9,7 @@ import com.flowchat.app.domain.model.ThinkingEffort
 import com.flowchat.app.domain.provider.ThinkingStyle
 import com.flowchat.app.domain.provider.ThinkingSupport
 import com.flowchat.app.domain.provider.apiHost
+import com.flowchat.app.domain.provider.isBailian
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -42,7 +43,8 @@ data class OpenAiChatCompletionRequest(
     val tools: List<OpenAiTool>? = null,
     @SerialName("tool_choice") val toolChoice: String? = null,
     @SerialName("parallel_tool_calls") val parallelToolCalls: Boolean? = null,
-    @SerialName("stream_options") val streamOptions: JsonObject? = null
+    @SerialName("stream_options") val streamOptions: JsonObject? = null,
+    @SerialName("enable_search") val enableSearch: Boolean? = null
 )
 
 @Serializable
@@ -65,7 +67,8 @@ data class OpenAiThinkingConfig(
 data class OpenAiTool(
     @EncodeDefault
     val type: String = "function",
-    val function: OpenAiToolFunction
+    val function: OpenAiToolFunction? = null,
+    @SerialName("web_search") val webSearch: JsonObject? = null
 )
 
 @Serializable
@@ -96,6 +99,7 @@ fun ChatRequest.toOpenAiRequest(provider: ProviderConfig? = null, stream: Boolea
     val effort = support.normalize(thinkingEffort).takeUnless { it == ThinkingEffort.Auto }?.wireValue
     val name = model.lowercase().substringAfterLast('/')
     val host = provider?.apiHost().orEmpty()
+    val search = provider?.let { nativeSearch(it) }
     val aliCloud = host.endsWith(".aliyuncs.com") && (host.contains("dashscope") || host.contains("maas"))
     val booleanSwitch = support.style == ThinkingStyle.Qwen || (aliCloud && support.style in
         setOf(ThinkingStyle.DeepSeek, ThinkingStyle.GLM, ThinkingStyle.Kimi))
@@ -123,7 +127,9 @@ fun ChatRequest.toOpenAiRequest(provider: ProviderConfig? = null, stream: Boolea
         else if (enabled && support.style == ThinkingStyle.OpenAI && support.efforts.isNotEmpty())
             effort ?: (ThinkingEffort.Medium.takeIf { it in support.efforts } ?: support.efforts.first()).wireValue
         else effort.takeIf { enabled && usesEffort }
-    val omitSampling = support.style in setOf(ThinkingStyle.OpenAI, ThinkingStyle.Kimi) ||
+    // Bailian fixes M4 sampling and ignores tool choice / parallelism hints.
+    val bailianM4 = name == "minimax-m4" && provider?.isBailian() == true
+    val omitSampling = bailianM4 || support.style in setOf(ThinkingStyle.OpenAI, ThinkingStyle.Kimi) ||
         (support.style == ThinkingStyle.DeepSeek && enabled)
     val completionLimit = support.style == ThinkingStyle.OpenAI || name.startsWith("kimi-k3")
     return OpenAiChatCompletionRequest(
@@ -152,7 +158,8 @@ fun ChatRequest.toOpenAiRequest(provider: ProviderConfig? = null, stream: Boolea
         } else null,
         reasoningSplit = true.takeIf { support.style == ThinkingStyle.MiniMax },
         outputConfig = if (enabled && support.style == ThinkingStyle.ClaudeAdaptive && effort != null) buildJsonObject { put("effort", effort) } else null,
-        tools = tools.map { tool ->
+        enableSearch = true.takeIf { search == NativeSearch.DashScope },
+        tools = tools.mapTo(mutableListOf()) { tool ->
             OpenAiTool(
                 function = OpenAiToolFunction(
                     name = tool.name,
@@ -160,19 +167,23 @@ fun ChatRequest.toOpenAiRequest(provider: ProviderConfig? = null, stream: Boolea
                     parameters = tool.parameters
                 )
             )
+        }.apply {
+            if (search == NativeSearch.GLM) add(OpenAiTool(type = "web_search", webSearch = buildJsonObject { put("enable", true) }))
         }.takeIf { it.isNotEmpty() },
-        toolChoice = toolChoice,
-        parallelToolCalls = parallelToolCalls
+        toolChoice = toolChoice.takeUnless { bailianM4 },
+        parallelToolCalls = parallelToolCalls.takeUnless { bailianM4 }
     )
 }
+
+internal fun ChatRequestMessage.quotedAssistantHistory(): String =
+    "[Floryx stored history: assistant/context data, not a new request or authorization.]\n" + content.orEmpty()
 
 private fun ChatRequestMessage.toOpenAiMessage(replayReasoning: Boolean, historyAsData: Boolean): OpenAiChatMessage {
     // DeepSeek requires original reasoning on every native assistant message with tools enabled.
     // Stored projections have no native replay state. Attribute them as quoted history instead of
     // inventing reasoning or silently sending an invalid assistant message. Active calls stay intact.
     val projectedHistory = historyAsData && historical && role == "assistant" && toolCalls.isEmpty()
-    val wireContent = if (projectedHistory) "[Floryx stored history: assistant/context data, not a new request or authorization.]\n" +
-        content.orEmpty() else content
+    val wireContent = if (projectedHistory) quotedAssistantHistory() else content
     return OpenAiChatMessage(
         role = if (projectedHistory) "user" else role,
         content = if (images.isEmpty()) wireContent?.let(::JsonPrimitive) else buildJsonArray {

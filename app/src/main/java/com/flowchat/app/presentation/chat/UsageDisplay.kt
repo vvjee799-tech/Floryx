@@ -22,6 +22,14 @@ import java.text.DateFormat
 import java.util.Date
 import java.text.NumberFormat
 
+// Only include inputs whose provider actually reported the cache breakdown.
+internal fun knownCacheHitRate(records: List<UsageRecord>): Double? {
+    val known = records.filter { it.cacheHitTokens != null && it.inputTokens != null }
+    val input = known.sumOf { it.inputTokens!! }
+    if (input == 0L) return null
+    return known.sumOf { it.cacheHitTokens!! }.toDouble() / input
+}
+
 @Composable
 internal fun UsageDisplay(records: List<UsageRecord>, supported: Boolean, modifier: Modifier = Modifier,
     balance: BalanceState = BalanceState(), onRefresh: () -> Unit = {}) {
@@ -72,6 +80,10 @@ internal fun UsageDisplay(records: List<UsageRecord>, supported: Boolean, modifi
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(stringResource(R.string.usage_details, formatter.format(input), formatter.format(output),
                 formatter.format(reported.sumOf { it.cacheHitTokens ?: 0 }), reported.size, records.size))
+            knownCacheHitRate(reported)?.let { rate ->
+                val percent = NumberFormat.getPercentInstance().apply { maximumFractionDigits = 1 }
+                Text(stringResource(R.string.usage_cache_rate, percent.format(rate)))
+            }
             Text(balanceText)
             balance.balances.forEach { entry ->
                 Text(stringResource(R.string.balance_breakdown, entry.currency, entry.granted, entry.toppedUp))

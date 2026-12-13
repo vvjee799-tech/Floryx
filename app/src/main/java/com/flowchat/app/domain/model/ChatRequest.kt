@@ -15,8 +15,16 @@ data class ChatRequest(
     val parallelToolCalls: Boolean? = null,
     val thinkingEffort: ThinkingEffort = ThinkingEffort.Auto,
     /** Local accounting attribution; never included in the provider payload. */
-    val usageConversationId: String? = null
+    val usageConversationId: String? = null,
+    /** Enabled by the task runtime. Background summaries and other internal requests stay tool-free. */
+    val allowNativeSearch: Boolean = false
 )
+
+/** Insert stable runtime instructions before history, leaving turn-specific evidence in place. */
+internal fun List<ChatRequestMessage>.withSystemGuidance(content: String): List<ChatRequestMessage> {
+    val index = indexOfFirst { it.role != "system" }.takeIf { it >= 0 } ?: size
+    return toMutableList().apply { add(index, ChatRequestMessage("system", content)) }
+}
 
 data class ChatRequestMessage(
     val role: String,
@@ -74,7 +82,8 @@ data class ChatToolCallDelta(
 )
 
 sealed interface ChatDelta {
-    data class Content(val text: String) : ChatDelta
+    /** Some providers attach citation positions only to the completed response. */
+    data class Content(val text: String, val replacesStreamedText: Boolean = false) : ChatDelta
     data class Reasoning(val text: String) : ChatDelta
     data class FullResponse(val reasoningText: String, val contentText: String) : ChatDelta
     data class ToolCallDelta(val calls: List<ChatToolCallDelta>) : ChatDelta

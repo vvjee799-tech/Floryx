@@ -24,18 +24,20 @@ class AppSettingsStoreTest {
     fun powerModeControlsEveryDeviceAssistantFeatureFromOneSetting() {
         val store = AppSettingsStore(AppSettings(installId = "test-install"))
 
-        assertTrue(store.state.value.memoryEnabled)
+        assertFalse(store.state.value.memoryEnabled)
         assertFalse(store.state.value.powerModeEnabled)
 
-        store.setMemoryEnabled(false)
+        store.setMemoryEnabled(true)
         store.setPowerModeEnabled(true)
 
-        assertFalse(store.state.value.memoryEnabled)
+        assertTrue(store.state.value.memoryEnabled)
         assertTrue(store.state.value.powerModeEnabled)
         assertFalse(store.state.value.webSearchDisclosureAccepted)
 
+        store.setMemoryEnabled(false)
         store.setPowerModeEnabled(false)
 
+        assertFalse(store.state.value.memoryEnabled)
         assertFalse(store.state.value.powerModeEnabled)
     }
 
@@ -50,12 +52,21 @@ class AppSettingsStoreTest {
     }
 
     @Test
-    fun behaviorPolicyDefaultsOffAndToggles() {
+    fun freshInstallDefaultsAllAppSwitchesOffAndToggles() {
         val store = AppSettingsStore(AppSettings())
+        val initial = store.state.value
+        assertFalse(initial.memoryEnabled)
+        assertFalse(initial.photoAnswerEnabled)
+        assertFalse(initial.floatingBallEnabled)
+        assertFalse(initial.usageTrackingEnabled)
+        assertFalse(initial.powerModeEnabled)
+        assertFalse(initial.backgroundExecutionEnabled)
+        assertFalse(initial.commandExecutionEnabled)
+        assertTrue(initial.behaviorPolicyEnabled)
+
+        store.setBehaviorPolicyEnabled(false)
         assertFalse(store.state.value.behaviorPolicyEnabled)
         store.setBehaviorPolicyEnabled(true)
         assertTrue(store.state.value.behaviorPolicyEnabled)
-        store.setBehaviorPolicyEnabled(false)
-        assertFalse(store.state.value.behaviorPolicyEnabled)
     }
 }

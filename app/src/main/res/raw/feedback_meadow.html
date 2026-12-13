@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>蜡笔风花海草地 · App 内页</title>
+  <style>
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #CAE1F4;
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    /* 用四边定位填满视图，兼容 Android 弹窗内的 WebView。 */
+    .bg-stage {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      background: linear-gradient(180deg, #CAE1F4 0%, #DCECF8 62%, #EEF6FA 100%);
+      --wind-mult: 2;
+      --gust-deg: 0deg;
+      z-index: 0;
+      pointer-events: auto;
+    }
+
+    /* 允许 SVG 扩展绘制天际与左右草坡，由外层 .bg-stage 统一裁切 */
+    .meadow-svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      overflow: visible;
+      user-select: none;
+    }
+
+    /* 固定 2 倍风速：已将 1.48x 速度倍率直接烘焙进动画时长，无需依赖 Web Animations API */
+    .clouds-track {
+      animation: cloud-scroll 31s linear infinite;
+      will-change: transform;
+    }
+
+    .flower-gust {
+      transform-origin: 0px 0px;
+      transform: rotate(calc(var(--gust-deg, 0deg) * var(--gust-weight, 1)));
+      transition: transform 420ms ease-out;
+    }
+
+    .flower-sway,
+    .tuft-sway {
+      transform-origin: 0px 0px;
+      animation: sway var(--dur, 2.84s) ease-in-out var(--delay, 0s) infinite alternate;
+      will-change: transform;
+    }
+
+    .mote {
+      animation: mote-drift var(--mdur, 6.08s) ease-in-out var(--mdelay, 0s) infinite;
+      will-change: transform, opacity;
+    }
+
+    .paper-boil {
+      animation: paper-boil 0.66s steps(1) infinite;
+      will-change: transform;
+    }
+
+    /* 可选轻量模式：在低端机 WebView 上为 <body> 添加 class="lite-mode" 即可关闭纸纹抖动滤镜以省电 */
+    body.lite-mode .paper-boil {
+      display: none;
+    }
+
+    .bg-stage.is-paused .clouds-track,
+    .bg-stage.is-paused .flower-sway,
+    .bg-stage.is-paused .tuft-sway,
+    .bg-stage.is-paused .mote,
+    .bg-stage.is-paused .paper-boil {
+      animation-play-state: paused !important;
+    }
+
+    @keyframes cloud-scroll {
+      from {
+        transform: translateX(0px);
+      }
+      to {
+        transform: translateX(-360px);
+      }
+    }
+
+    @keyframes sway {
+      from {
+        transform: rotate(calc(-1 * var(--amp, 2.5deg) * var(--wind-mult, 2)));
+      }
+      to {
+        transform: rotate(calc(var(--amp, 2.5deg) * var(--wind-mult, 2)));
+      }
+    }
+
+    @keyframes mote-drift {
+      0% {
+        transform: translate(0px, 0px);
+        opacity: 0;
+      }
+      22% {
+        opacity: 0.68;
+      }
+      78% {
+        opacity: 0.55;
+      }
+      100% {
+        transform: translate(var(--dx, 18px), var(--dy, -36px));
+        opacity: 0;
+      }
+    }
+
+    @keyframes paper-boil {
+      0% {
+        transform: translate(0px, 0px);
+      }
+      33% {
+        transform: translate(-7px, 5px);
+      }
+      66% {
+        transform: translate(6px, -4px);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .clouds-track,
+      .flower-sway,
+      .tuft-sway,
+      .mote,
+      .paper-boil {
+        animation-play-state: paused;
+      }
+    }
+
+    /* 前景业务内容插槽：已自动避让系统状态栏与底部安全区 */
+    .app-content {
+      position: relative;
+      z-index: 1;
+      min-height: 100vh;
+      min-height: 100dvh;
+      padding:
+        env(safe-area-inset-top, 0px)
+        env(safe-area-inset-right, 0px)
+        env(safe-area-inset-bottom, 0px)
+        env(safe-area-inset-left, 0px);
+      pointer-events: none;
+    }
+
+    .app-content > * {
+      pointer-events: auto;
+    }
+  </style>
+</head>
+<body>
+  <!-- 全屏动态蜡笔风背景 -->
+  <div id="stage" class="bg-stage" aria-hidden="true">
+    <svg
+      id="meadowSvg"
+      viewBox="0 0 360 640"
+      preserveAspectRatio="xMidYMax meet"
+      xmlns="http://www.w3.org/2000/svg"
+      class="meadow-svg"
+    >
+      <defs>
+        <!-- userSpaceOnUse 保证超长全面屏向上延伸时渐变自然衔接 -->
+        <linearGradient id="skyGrad" gradientUnits="userSpaceOnUse" x1="0" y1="-120" x2="0" y2="640">
+          <stop offset="0%" stop-color="#CAE1F4" />
+          <stop offset="65%" stop-color="#DCECF8" />
+          <stop offset="100%" stop-color="#EEF6FA" />
+        </linearGradient>
+
+        <linearGradient id="hillFarGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#B5D59B" />
+          <stop offset="100%" stop-color="#9CC283" />
+        </linearGradient>
+
+        <linearGradient id="hillMidGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#93BF79" />
+          <stop offset="100%" stop-color="#7BAC62" />
+        </linearGradient>
+
+        <linearGradient id="hillNearGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#78AC62" />
+          <stop offset="100%" stop-color="#5F914D" />
+        </linearGradient>
+
+        <!-- 手绘蜡笔边缘纹理滤镜 -->
+        <filter id="crayon-edge" x="-15%" y="-15%" width="130%" height="130%">
+          <feTurbulence type="fractalNoise" baseFrequency="0.045" numOctaves="3" seed="7" result="noise" />
+          <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.8" xChannelSelector="R" yChannelSelector="G" />
+        </filter>
+
+        <!-- 柔和蜡笔晕染滤镜（云朵、山坡） -->
+        <filter id="crayon-soft" x="-12%" y="-12%" width="124%" height="124%">
+          <feTurbulence type="fractalNoise" baseFrequency="0.025" numOctaves="3" seed="11" result="noise" />
+          <feDisplacementMap in="SourceGraphic" in2="noise" scale="4.2" xChannelSelector="R" yChannelSelector="G" />
+        </filter>
+
+        <!-- 细微画纸肌理 -->
+        <filter id="paper-grain" x="0%" y="0%" width="100%" height="100%">
+          <feTurbulence type="fractalNoise" baseFrequency="0.65" numOctaves="3" stitchTiles="stitch" result="grain" />
+          <feColorMatrix type="saturate" values="0" in="grain" />
+        </filter>
+      </defs>
+
+      <!-- 1. 粉蓝天空（向上及左右大幅延展，兼容各种屏占比） -->
+      <rect x="-320" y="-640" width="1000" height="1400" fill="url(#skyGrad)" />
+
+      <!-- 2. 三联无缝云朵带（覆盖宽屏与平板视口） -->
+      <g class="clouds-track" filter="url(#crayon-soft)">
+        <g transform="translate(-360, 0)">
+          <g fill="#FFFFFF" opacity="0.88">
+            <ellipse cx="78" cy="108" rx="48" ry="15" />
+            <ellipse cx="58" cy="101" rx="26" ry="13" />
+            <ellipse cx="100" cy="104" rx="28" ry="11" />
+          </g>
+          <g fill="#FFFFFF" opacity="0.82">
+            <ellipse cx="262" cy="176" rx="54" ry="15" />
+            <ellipse cx="240" cy="170" rx="28" ry="12" />
+            <ellipse cx="288" cy="172" rx="27" ry="11" />
+          </g>
+          <g fill="#FFFFFF" opacity="0.78">
+            <ellipse cx="148" cy="256" rx="38" ry="11" />
+            <ellipse cx="134" cy="251" rx="20" ry="9" />
+          </g>
+        </g>
+        <g id="cloudStripCenter">
+          <g fill="#FFFFFF" opacity="0.88">
+            <ellipse cx="78" cy="108" rx="48" ry="15" />
+            <ellipse cx="58" cy="101" rx="26" ry="13" />
+            <ellipse cx="100" cy="104" rx="28" ry="11" />
+          </g>
+          <g fill="#FFFFFF" opacity="0.82">
+            <ellipse cx="262" cy="176" rx="54" ry="15" />
+            <ellipse cx="240" cy="170" rx="28" ry="12" />
+            <ellipse cx="288" cy="172" rx="27" ry="11" />
+          </g>
+          <g fill="#FFFFFF" opacity="0.78">
+            <ellipse cx="148" cy="256" rx="38" ry="11" />
+            <ellipse cx="134" cy="251" rx="20" ry="9" />
+          </g>
+        </g>
+        <g transform="translate(360, 0)">
+          <g fill="#FFFFFF" opacity="0.88">
+            <ellipse cx="78" cy="108" rx="48" ry="15" />
+            <ellipse cx="58" cy="101" rx="26" ry="13" />
+            <ellipse cx="100" cy="104" rx="28" ry="11" />
+          </g>
+          <g fill="#FFFFFF" opacity="0.82">
+            <ellipse cx="262" cy="176" rx="54" ry="15" />
+            <ellipse cx="240" cy="170" rx="28" ry="12" />
+            <ellipse cx="288" cy="172" rx="27" ry="11" />
+          </g>
+          <g fill="#FFFFFF" opacity="0.78">
+            <ellipse cx="148" cy="256" rx="38" ry="11" />
+            <ellipse cx="134" cy="251" rx="20" ry="9" />
+          </g>
+        </g>
+      </g>
+
+      <!-- 3. 远、中、近三层草坡与错落扎根花朵 -->
+      <g id="farHillGroup"></g>
+      <g id="farFlowers"></g>
+
+      <g id="midHillGroup"></g>
+      <g id="midTufts"></g>
+      <g id="midFlowers"></g>
+
+      <g id="nearHillGroup"></g>
+      <g id="nearTufts"></g>
+      <g id="nearFlowers"></g>
+
+      <!-- 4. 阳光花粉微粒 -->
+      <g id="motesLayer"></g>
+
+      <!-- 5. 蜡笔画纸肌理叠加层 -->
+      <rect
+        class="paper-boil"
+        x="-360"
+        y="-680"
+        width="1080"
+        height="1480"
+        filter="url(#paper-grain)"
+        opacity="0.065"
+        style="mix-blend-mode: multiply; pointer-events: none;"
+      />
+    </svg>
+  </div>
+
+  <!--
+    App 内页前景内容插槽：
+    把你的标题、卡片、按钮或提示文案放在这里，它们会自动叠加在上方浅蓝天空留白处。
+    示例：
+    <main class="app-content">
+      <section style="padding: 48px 24px; text-align: center; color: #365143;">
+        <h1>早安，今天也要慢慢开花</h1>
+      </section>
+    </main>
+  -->
+  <main class="app-content"></main>
+
+  <script>
+    (function () {
+      const SVG_NS = "http://www.w3.org/2000/svg";
+      const SPEED_FACTOR = 1.48; // 对应固定 2.0x 风力的动画播放倍率
+
+      function svgEl(tag, attrs) {
+        const node = document.createElementNS(SVG_NS, tag);
+        if (attrs) {
+          for (const [k, v] of Object.entries(attrs)) {
+            node.setAttribute(k, String(v));
+          }
+        }
+        return node;
+      }
+
+      function makeRng(seed) {
+        let s = (seed * 9301 + 49297) % 233280;
+        return function () {
+          s = (s * 9301 + 49297) % 233280;
+          return s / 233280;
+        };
+      }
+
+      function farHillY(x) {
+        return 401 + 10 * Math.sin(x * 0.017 + 0.6) - 6 * Math.cos(x * 0.031 - 0.4);
+      }
+
+      function midHillY(x) {
+        return 455 + 9 * Math.cos(x * 0.016 + 0.3) + 6 * Math.sin(x * 0.029 + 1.4);
+      }
+
+      function nearHillY(x) {
+        return 513 + 8 * Math.sin(x * 0.018 + 2.1) - 5 * Math.cos(x * 0.027 + 0.5);
+      }
+
+      // 横向延展至 [-260, 620]，适配平板与宽屏设备
+      function buildHillGeometry(groupEl, fn, fillGrad, ridgeStroke) {
+        const pts = [];
+        for (let x = -260; x <= 620; x += 8) {
+          pts.push([x, Number(fn(x).toFixed(2))]);
+        }
+        const ridgeD = pts
+          .map((p, idx) => `${idx === 0 ? "M" : "L"} ${p[0]} ${p[1]}`)
+          .join(" ");
+        const fillD = `${ridgeD} L 620 720 L -260 720 Z`;
+
+        groupEl.appendChild(
+          svgEl("path", {
+            d: fillD,
+            fill: fillGrad,
+            filter: "url(#crayon-soft)"
+          })
+        );
+        groupEl.appendChild(
+          svgEl("path", {
+            d: ridgeD,
+            fill: "none",
+            stroke: ridgeStroke,
+            "stroke-width": "3.4",
+            "stroke-linecap": "round",
+            opacity: "0.48",
+            filter: "url(#crayon-edge)"
+          })
+        );
+      }
+
+      buildHillGeometry(document.getElementById("farHillGroup"), farHillY, "url(#hillFarGrad)", "#C8E3B2");
+      buildHillGeometry(document.getElementById("midHillGroup"), midHillY, "url(#hillMidGrad)", "#A6CF8B");
+      buildHillGeometry(document.getElementById("nearHillGroup"), nearHillY, "url(#hillNearGrad)", "#8AB972");
+
+      function evalCubicBezier(p0, p1, p2, p3, t) {
+        const mt = 1 - t;
+        const mt2 = mt * mt;
+        const t2 = t * t;
+        const x = mt2 * mt * p0[0] + 3 * mt2 * t * p1[0] + 3 * mt * t2 * p2[0] + t2 * t * p3[0];
+        const y = mt2 * mt * p0[1] + 3 * mt2 * t * p1[1] + 3 * mt * t2 * p2[1] + t2 * t * p3[1];
+        return [x, y];
+      }
+
+      function createFlowerNode(cfg, idx) {
+        const rng = makeRng(idx + 17);
+        const outer = svgEl("g", {
+          transform: `translate(${cfg.x}, ${cfg.y}) scale(${cfg.scale})`
+        });
+
+        outer.appendChild(
+          svgEl("ellipse", {
+            cx: "0",
+            cy: "2.8",
+            rx: "10.5",
+            ry: "3.4",
+            fill: "#3E6338",
+            opacity: "0.28"
+          })
+        );
+
+        const gustWrap = svgEl("g", {
+          class: "flower-gust",
+          style: `--gust-weight: ${cfg.gustWeight};`
+        });
+
+        const dur = (cfg.dur / SPEED_FACTOR).toFixed(2);
+        const delay = (cfg.delay / SPEED_FACTOR).toFixed(2);
+        const swayWrap = svgEl("g", {
+          class: "flower-sway",
+          style: `--amp: ${cfg.amp}deg; --dur: ${dur}s; --delay: ${delay}s;`
+        });
+
+        const art = svgEl("g", { filter: "url(#crayon-edge)" });
+        const headX = cfg.lean || 0;
+        const headY = -cfg.stemH;
+
+        const p0 = [0, 6];
+        const p1 = [cfg.c1x !== undefined ? cfg.c1x : headX * 0.25 + 6, headY * 0.34];
+        const p2 = [cfg.c2x !== undefined ? cfg.c2x : headX * 0.72 - 5, headY * 0.72];
+        const p3 = [headX, headY];
+
+        art.appendChild(
+          svgEl("path", {
+            d: `M ${p0[0]} ${p0[1]} C ${p1[0]} ${p1[1]}, ${p2[0]} ${p2[1]}, ${p3[0]} ${p3[1]}`,
+            fill: "none",
+            stroke: "#4E7748",
+            "stroke-width": cfg.stemW || "2.7",
+            "stroke-linecap": "round"
+          })
+        );
+
+        const leaves = cfg.leaves || [
+          { t: 0.34, side: -1, len: 1.0, wid: 1.0, tilt: 0 },
+          { t: 0.56, side: 1, len: 0.92, wid: 0.95, tilt: 0 }
+        ];
+
+        for (const lf of leaves) {
+          const [lx, ly] = evalCubicBezier(p0, p1, p2, p3, lf.t);
+          const leafGroup = svgEl("g", {
+            transform: `translate(${lx.toFixed(2)}, ${ly.toFixed(2)}) scale(${lf.side * (lf.len || 1)}, ${lf.wid || 1}) rotate(${lf.tilt || 0})`
+          });
+          leafGroup.appendChild(
+            svgEl("path", {
+              d: "M 0 0 C 17 -2, 24 -14, 21 -21 C 10 -21, 2 -10, 0 0 Z",
+              fill: "#83B372",
+              stroke: "#4E7748",
+              "stroke-width": "1.55",
+              "stroke-linejoin": "round"
+            })
+          );
+          leafGroup.appendChild(
+            svgEl("path", {
+              d: "M 0 0 Q 10 -10 18 -18",
+              fill: "none",
+              stroke: "#4E7748",
+              "stroke-width": "1.1",
+              "stroke-linecap": "round"
+            })
+          );
+          art.appendChild(leafGroup);
+        }
+
+        const headScaleY = cfg.headScaleY || 1;
+        const head = svgEl("g", {
+          transform: `translate(${headX}, ${headY}) rotate(${cfg.headRot || 0}) scale(1, ${headScaleY})`
+        });
+
+        const petalPalette = [
+          { fill: "#F39C92", stroke: "#DF7D73" },
+          { fill: "#FBC7A2", stroke: "#ECA579" }
+        ];
+
+        for (let i = 0; i < 6; i++) {
+          const jitterAngle = (rng() - 0.5) * 7.5;
+          const rx = 9.8 + (rng() - 0.5) * 2.0;
+          const ry = 14.4 + (rng() - 0.5) * 2.4;
+          const cy = -17.4 + (rng() - 0.5) * 1.4;
+          const angle = i * 60 + jitterAngle;
+          const tone = petalPalette[(i + (cfg.colorOffset || 0)) % 2];
+
+          const pGroup = svgEl("g", { transform: `rotate(${angle.toFixed(1)})` });
+          pGroup.appendChild(
+            svgEl("ellipse", {
+              cx: "0",
+              cy: cy.toFixed(1),
+              rx: rx.toFixed(1),
+              ry: ry.toFixed(1),
+              fill: tone.fill,
+              stroke: tone.stroke,
+              "stroke-width": "0.95"
+            })
+          );
+          head.appendChild(pGroup);
+        }
+
+        head.appendChild(
+          svgEl("circle", {
+            cx: "0",
+            cy: "0",
+            r: "7.8",
+            fill: "#A85832",
+            stroke: "#8A4322",
+            "stroke-width": "0.9"
+          })
+        );
+
+        const dots = [
+          [-2.3, -2.1, 1.2],
+          [2.2, -2.3, 1.08],
+          [-1.5, 2.2, 1.05],
+          [2.4, 1.7, 1.18]
+        ];
+        for (const [dx, dy, r] of dots) {
+          head.appendChild(
+            svgEl("circle", {
+              cx: dx,
+              cy: dy,
+              r: r,
+              fill: "#FFF3DC"
+            })
+          );
+        }
+
+        art.appendChild(head);
+        swayWrap.appendChild(art);
+        gustWrap.appendChild(swayWrap);
+        outer.appendChild(gustWrap);
+
+        outer.appendChild(
+          svgEl("path", {
+            d: "M -5 4 Q -7 -3 -10 -7 M 0 4 Q 1 -4 0 -9 M 4 4 Q 7 -2 9 -6",
+            fill: "none",
+            stroke: "#4E7748",
+            "stroke-width": "1.6",
+            "stroke-linecap": "round",
+            opacity: "0.75",
+            filter: "url(#crayon-edge)"
+          })
+        );
+
+        return outer;
+      }
+
+      function createGrassTuft(cfg) {
+        const outer = svgEl("g", {
+          transform: `translate(${cfg.x}, ${cfg.y}) scale(${cfg.scale})`
+        });
+        const dur = (cfg.dur / SPEED_FACTOR).toFixed(2);
+        const delay = (cfg.delay / SPEED_FACTOR).toFixed(2);
+        const sway = svgEl("g", {
+          class: "tuft-sway",
+          style: `--amp: ${cfg.amp}deg; --dur: ${dur}s; --delay: ${delay}s;`
+        });
+        const blades = svgEl("g", {
+          filter: "url(#crayon-edge)",
+          fill: "none",
+          stroke: cfg.color,
+          "stroke-width": "2.1",
+          "stroke-linecap": "round",
+          opacity: "0.82"
+        });
+        blades.appendChild(svgEl("path", { d: "M 0 3 Q -4 -11 -9 -17" }));
+        blades.appendChild(svgEl("path", { d: "M 2 3 Q 1 -14 0 -22" }));
+        blades.appendChild(svgEl("path", { d: "M 4 3 Q 8 -10 12 -16" }));
+        sway.appendChild(blades);
+        outer.appendChild(sway);
+        return outer;
+      }
+
+      function clampGroundedFlowers(specs, hillFn, minClearance) {
+        return specs
+          .map((f) => {
+            const groundMin = Math.ceil(hillFn(f.x) + minClearance);
+            return Object.assign({}, f, {
+              y: Math.max(f.y, groundMin)
+            });
+          })
+          .sort((a, b) => a.y - b.y);
+      }
+
+      const farSpecRaw = [
+        {
+          x: 36, y: 422, scale: 0.39, stemH: 58, lean: -7, c1x: 4, c2x: -9,
+          amp: 2.2, dur: 5.3, delay: -1.4, headRot: -14, headScaleY: 0.88, colorOffset: 0, gustWeight: 0.35,
+          leaves: [{ t: 0.38, side: -1, len: 0.9, wid: 0.9, tilt: -6 }, { t: 0.62, side: 1, len: 0.85, wid: 0.85, tilt: 8 }]
+        },
+        {
+          x: 68, y: 432, scale: 0.33, stemH: 44, lean: 8, c1x: -3, c2x: 7,
+          amp: 2.0, dur: 4.9, delay: -3.2, headRot: 18, headScaleY: 0.82, colorOffset: 1, gustWeight: 0.35,
+          leaves: [{ t: 0.45, side: 1, len: 0.88, wid: 0.9, tilt: -10 }]
+        },
+        {
+          x: 194, y: 416, scale: 0.35, stemH: 52, lean: -9, c1x: 5, c2x: -10,
+          amp: 2.1, dur: 5.7, delay: -2.1, headRot: 12, headScaleY: 0.85, colorOffset: 0, gustWeight: 0.35,
+          leaves: [{ t: 0.35, side: 1, len: 0.9, wid: 0.85, tilt: 5 }, { t: 0.58, side: -1, len: 0.8, wid: 0.85, tilt: -8 }]
+        },
+        {
+          x: 278, y: 414, scale: 0.44, stemH: 64, lean: 6, c1x: -6, c2x: 8,
+          amp: 2.4, dur: 4.7, delay: -0.8, headRot: -6, headScaleY: 0.94, colorOffset: 1, gustWeight: 0.4,
+          leaves: [{ t: 0.30, side: -1, len: 1.0, wid: 0.95, tilt: 4 }, { t: 0.55, side: 1, len: 0.95, wid: 0.9, tilt: -6 }]
+        },
+        {
+          x: 318, y: 426, scale: 0.36, stemH: 46, lean: -10, c1x: 2, c2x: -9,
+          amp: 2.0, dur: 5.9, delay: -4.1, headRot: 22, headScaleY: 0.80, colorOffset: 0, gustWeight: 0.35,
+          leaves: [{ t: 0.44, side: -1, len: 0.92, wid: 0.9, tilt: 10 }]
+        }
+      ];
+
+      const midSpecRaw = [
+        {
+          x: 24, y: 486, scale: 0.56, stemH: 56, lean: 10, c1x: -5, c2x: 11,
+          amp: 2.7, dur: 4.1, delay: -2.6, headRot: 14, headScaleY: 0.88, colorOffset: 1, gustWeight: 0.6,
+          leaves: [{ t: 0.42, side: 1, len: 0.95, wid: 0.95, tilt: -5 }]
+        },
+        {
+          x: 92, y: 492, scale: 0.68, stemH: 76, lean: -12, c1x: 8, c2x: -14,
+          amp: 3.1, dur: 3.7, delay: -1.1, headRot: -16, headScaleY: 0.92, colorOffset: 0, gustWeight: 0.7,
+          leaves: [
+            { t: 0.28, side: -1, len: 1.08, wid: 1.0, tilt: 6 },
+            { t: 0.50, side: 1, len: 0.95, wid: 0.95, tilt: -8 },
+            { t: 0.68, side: -1, len: 0.78, wid: 0.85, tilt: 10 }
+          ]
+        },
+        {
+          x: 214, y: 478, scale: 0.54, stemH: 50, lean: -7, c1x: 5, c2x: -8,
+          amp: 2.5, dur: 4.3, delay: -3.5, headRot: 9, headScaleY: 0.83, colorOffset: 1, gustWeight: 0.6,
+          leaves: [{ t: 0.36, side: -1, len: 0.9, wid: 0.95, tilt: -4 }, { t: 0.58, side: 1, len: 0.85, wid: 0.85, tilt: 7 }]
+        },
+        {
+          x: 252, y: 502, scale: 0.70, stemH: 74, lean: 9, c1x: -8, c2x: 12,
+          amp: 3.0, dur: 3.9, delay: -0.6, headRot: -8, headScaleY: 0.96, colorOffset: 0, gustWeight: 0.7,
+          leaves: [{ t: 0.32, side: 1, len: 1.05, wid: 1.0, tilt: -6 }, { t: 0.56, side: -1, len: 0.92, wid: 0.9, tilt: 8 }]
+        },
+        {
+          x: 320, y: 488, scale: 0.58, stemH: 48, lean: -8, c1x: 4, c2x: -9,
+          amp: 2.6, dur: 4.5, delay: -2.9, headRot: 20, headScaleY: 0.86, colorOffset: 1, gustWeight: 0.6,
+          leaves: [{ t: 0.42, side: -1, len: 0.95, wid: 0.92, tilt: 5 }]
+        }
+      ];
+
+      const nearSpecRaw = [
+        {
+          x: 56, y: 618, scale: 1.00, stemH: 84, lean: -13, c1x: 10, c2x: -16,
+          amp: 3.7, dur: 3.3, delay: -1.7, headRot: -12, headScaleY: 0.94, colorOffset: 0, gustWeight: 1.0,
+          leaves: [
+            { t: 0.26, side: -1, len: 1.1, wid: 1.05, tilt: 5 },
+            { t: 0.48, side: 1, len: 1.0, wid: 0.96, tilt: -6 },
+            { t: 0.68, side: -1, len: 0.82, wid: 0.88, tilt: 12 }
+          ]
+        },
+        {
+          x: 96, y: 632, scale: 0.72, stemH: 42, lean: 11, c1x: -5, c2x: 12,
+          amp: 3.1, dur: 3.5, delay: -2.8, headRot: 18, headScaleY: 0.80, colorOffset: 1, gustWeight: 0.85,
+          leaves: [{ t: 0.40, side: 1, len: 0.95, wid: 0.95, tilt: -10 }, { t: 0.60, side: -1, len: 0.82, wid: 0.88, tilt: 6 }]
+        },
+        {
+          x: 178, y: 546, scale: 0.78, stemH: 60, lean: -8, c1x: 7, c2x: -10,
+          amp: 3.2, dur: 3.1, delay: -0.9, headRot: -5, headScaleY: 0.89, colorOffset: 0, gustWeight: 0.85,
+          leaves: [{ t: 0.34, side: -1, len: 0.96, wid: 0.92, tilt: -4 }, { t: 0.56, side: 1, len: 0.9, wid: 0.9, tilt: 8 }]
+        },
+        {
+          x: 222, y: 604, scale: 0.86, stemH: 68, lean: 10, c1x: -8, c2x: 13,
+          amp: 3.5, dur: 3.8, delay: -3.4, headRot: 14, headScaleY: 0.92, colorOffset: 1, gustWeight: 0.92,
+          leaves: [{ t: 0.32, side: 1, len: 1.04, wid: 1.0, tilt: -6 }, { t: 0.55, side: -1, len: 0.9, wid: 0.92, tilt: 9 }]
+        },
+        {
+          x: 274, y: 634, scale: 0.82, stemH: 48, lean: -6, c1x: 5, c2x: -8,
+          amp: 3.3, dur: 3.4, delay: -1.3, headRot: 7, headScaleY: 0.97, colorOffset: 0, gustWeight: 0.9,
+          leaves: [{ t: 0.42, side: -1, len: 0.96, wid: 0.96, tilt: 4 }]
+        },
+        {
+          x: 324, y: 588, scale: 1.02, stemH: 80, lean: -11, c1x: 8, c2x: -14,
+          amp: 3.8, dur: 3.6, delay: -2.2, headRot: -15, headScaleY: 0.90, colorOffset: 1, gustWeight: 1.0,
+          leaves: [
+            { t: 0.28, side: 1, len: 1.06, wid: 1.0, tilt: -5 },
+            { t: 0.52, side: -1, len: 0.98, wid: 0.95, tilt: 7 },
+            { t: 0.70, side: 1, len: 0.8, wid: 0.86, tilt: -9 }
+          ]
+        }
+      ];
+
+      const farSpec = clampGroundedFlowers(farSpecRaw, farHillY, 16);
+      const midSpec = clampGroundedFlowers(midSpecRaw, midHillY, 16);
+      const nearSpec = clampGroundedFlowers(nearSpecRaw, nearHillY, 18);
+
+      const farLayer = document.getElementById("farFlowers");
+      const midLayer = document.getElementById("midFlowers");
+      const nearLayer = document.getElementById("nearFlowers");
+
+      farSpec.forEach((f, i) => farLayer.appendChild(createFlowerNode(f, i + 1)));
+      midSpec.forEach((f, i) => midLayer.appendChild(createFlowerNode(f, i + 20)));
+      nearSpec.forEach((f, i) => nearLayer.appendChild(createFlowerNode(f, i + 40)));
+
+      const midTuftsSpec = [
+        { x: 58,  y: Math.round(midHillY(58) + 22),  scale: 0.78, amp: 3.2, dur: 3.4, delay: -1.2, color: "#6A9B56" },
+        { x: 146, y: Math.round(midHillY(146) + 26), scale: 0.84, amp: 3.0, dur: 3.9, delay: -2.3, color: "#6A9B56" },
+        { x: 184, y: Math.round(midHillY(184) + 18), scale: 0.72, amp: 3.1, dur: 3.6, delay: -0.5, color: "#6A9B56" },
+        { x: 286, y: Math.round(midHillY(286) + 24), scale: 0.80, amp: 3.3, dur: 4.1, delay: -3.1, color: "#6A9B56" }
+      ];
+      const nearTuftsSpec = [
+        { x: 24,  y: 594, scale: 1.02, amp: 4.2, dur: 2.9, delay: -0.7, color: "#4E7748" },
+        { x: 142, y: 584, scale: 0.96, amp: 3.8, dur: 3.2, delay: -2.1, color: "#4E7748" },
+        { x: 164, y: 626, scale: 1.08, amp: 4.0, dur: 3.0, delay: -1.4, color: "#4E7748" },
+        { x: 246, y: 552, scale: 0.92, amp: 3.7, dur: 3.3, delay: -2.7, color: "#4E7748" },
+        { x: 344, y: 628, scale: 1.00, amp: 3.9, dur: 2.8, delay: -0.9, color: "#4E7748" }
+      ];
+
+      const midTufts = document.getElementById("midTufts");
+      const nearTufts = document.getElementById("nearTufts");
+      midTuftsSpec.forEach((t) => midTufts.appendChild(createGrassTuft(t)));
+      nearTuftsSpec.forEach((t) => nearTufts.appendChild(createGrassTuft(t)));
+
+      const motesLayer = document.getElementById("motesLayer");
+      const motesSpec = [
+        { cx: 52,  cy: 530, r: 1.9, dx: 22, dy: -44, dur: 8.5,  delay: -1.2, fill: "#FFF6DA" },
+        { cx: 118, cy: 488, r: 1.6, dx: 18, dy: -38, dur: 10.2, delay: -4.6, fill: "#FFE1BA" },
+        { cx: 188, cy: 545, r: 2.0, dx: 26, dy: -50, dur: 9.4,  delay: -2.9, fill: "#FFF6DA" },
+        { cx: 248, cy: 465, r: 1.5, dx: 16, dy: -34, dur: 11.1, delay: -6.3, fill: "#FFE1BA" },
+        { cx: 298, cy: 522, r: 1.9, dx: 20, dy: -42, dur: 8.8,  delay: -5.1, fill: "#FFF6DA" },
+        { cx: 332, cy: 495, r: 1.6, dx: 14, dy: -36, dur: 9.9,  delay: -3.4, fill: "#FFE1BA" }
+      ];
+      for (const m of motesSpec) {
+        const mdur = (m.dur / SPEED_FACTOR).toFixed(2);
+        const mdelay = (m.delay / SPEED_FACTOR).toFixed(2);
+        motesLayer.appendChild(
+          svgEl("circle", {
+            class: "mote",
+            cx: m.cx,
+            cy: m.cy,
+            r: m.r,
+            fill: m.fill,
+            style: `--dx: ${m.dx}px; --dy: ${m.dy}px; --mdur: ${mdur}s; --mdelay: ${mdelay}s;`
+          })
+        );
+      }
+
+      const stage = document.getElementById("stage");
+
+      function syncVisibility() {
+        stage.classList.toggle("is-paused", document.hidden);
+      }
+
+      // 触摸或指针滑动时提供轻柔的微风偏转反馈
+      stage.addEventListener("pointermove", (e) => {
+        if (document.hidden) return;
+        const rect = stage.getBoundingClientRect();
+        if (!rect.width) return;
+        const norm = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        stage.style.setProperty("--gust-deg", `${(norm * 2.6).toFixed(2)}deg`);
+      });
+
+      stage.addEventListener("pointerleave", () => {
+        stage.style.setProperty("--gust-deg", "0deg");
+      });
+
+      document.addEventListener("visibilitychange", syncVisibility);
+      syncVisibility();
+    })();
+  </script>
+</body>
+</html>

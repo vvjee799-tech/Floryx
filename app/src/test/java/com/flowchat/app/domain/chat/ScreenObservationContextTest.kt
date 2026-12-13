@@ -40,12 +40,31 @@ class ScreenObservationContextTest {
     @Test fun reprojectionRebuildsReferencesAfterTailChangesWithoutDanglingOrChainedReferences() {
         val originals = (0..3).map { message(result(it), "source$it") }
         val projected = ScreenObservationContext.referenceRepeatedControls(request(*originals.toTypedArray()))
-        assertTrue(projected.messages.take(3).all { it.content!!.contains("source_message_id=source3") })
+        assertEquals(originals[1], projected.messages[1])
+        assertEquals(originals[3], projected.messages[3])
+        for (i in listOf(0, 2)) assertTrue(projected.messages[i].content!!.contains("source_message_id=source1"))
         val shortened = ScreenObservationContext.referenceRepeatedControls(projected.copy(messages = projected.messages.take(2)))
         assertEquals(originals[1].content, shortened.messages[1].content)
         assertTrue(shortened.messages[0].content!!.contains("source_message_id=source1"))
         assertFalse(shortened.messages.any { it.content!!.contains("source_message_id=source3") })
         assertEquals(projected, ScreenObservationContext.referenceRepeatedControls(projected))
+    }
+
+    @Test fun appendingScreensPreservesAllButThePreviousLatestAndRebuildsAfterDroppingTheAnchor() {
+        val originals = (0..11).map { message(result(it), "source$it") }
+        var previous = request()
+        for (next in originals) {
+            val projected = ScreenObservationContext.referenceRepeatedControls(previous.copy(messages = previous.messages + next))
+            val prefix = previous.messages.dropLast(1)
+            assertEquals(prefix, projected.messages.take(prefix.size))
+            assertEquals(next, projected.messages.last())
+            previous = projected
+        }
+        assertEquals(2, previous.messages.count { it.content!!.contains("[159]") })
+        val retained = ScreenObservationContext.referenceRepeatedControls(previous.copy(messages = previous.messages.drop(2)))
+        assertEquals(originals[3], retained.messages[1])
+        assertTrue(retained.messages.first().content!!.contains("source_message_id=source3"))
+        assertFalse(retained.messages.any { it.content!!.contains("source_message_id=source1.") })
     }
 
     @Test fun actionsValuesAndChangedRowsRemainInTheirOwnHistoricalObservation() {

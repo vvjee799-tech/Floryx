@@ -72,7 +72,7 @@ val PaperWordmark = TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWe
     fontSize = 26.sp, lineHeight = 34.sp, letterSpacing = (-0.6).sp)
 
 @Composable
-fun FlowChatTheme(appAppearance: AppAppearance = AppAppearance.Dark, content: @Composable () -> Unit) {
+fun FlowChatTheme(appAppearance: AppAppearance = AppAppearance.Light, content: @Composable () -> Unit) {
     val useDarkColors = when (appAppearance) {
         AppAppearance.System -> isSystemInDarkTheme()
         AppAppearance.Dark -> true

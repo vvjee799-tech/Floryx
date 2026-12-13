@@ -9,6 +9,7 @@ import kotlinx.serialization.json.*
 internal class GeminiStreamParser(private val json: Json) {
     private val event = StringBuilder()
     private val parts = mutableListOf<JsonObject>()
+    private val sourceLinks = linkedSetOf<String>()
     private val callPrefix = "gemini-${UUID.randomUUID()}"
     var terminal: Boolean = false
         private set
@@ -61,6 +62,11 @@ internal class GeminiStreamParser(private val json: Json) {
                             else add(ChatDelta.Content(text))
                         }
                     }
+                    val grounding = candidate["groundingMetadata"] as? JsonObject
+                    (grounding?.get("groundingChunks") as? JsonArray)?.forEach { chunk ->
+                        val web = (chunk as? JsonObject)?.get("web") as? JsonObject
+                        web?.text("uri")?.let(::searchLink)?.let { sourceLinks += it }
+                    }
                     val reason = candidate.text("finishReason")
                     if (reason.isNotBlank() && reason != "FINISH_REASON_UNSPECIFIED") {
                         if (reason == "STOP") addAll(complete()) else addAll(fail(when (reason) {
@@ -89,8 +95,13 @@ internal class GeminiStreamParser(private val json: Json) {
             return fail("Gemini 未返回回复正文，请重试。")
         }
         terminal = true
-        return listOf(ChatDelta.ProviderData(JsonArray(parts))) +
-            if (calls.isNotEmpty()) listOf(ChatDelta.ToolCalls(calls)) else listOf(ChatDelta.Done)
+        return buildList {
+            add(ChatDelta.ProviderData(JsonArray(parts)))
+            if (calls.isNotEmpty()) add(ChatDelta.ToolCalls(calls)) else {
+                if (sourceLinks.isNotEmpty()) add(ChatDelta.Content("\n\n" + sourceLinks.joinToString("").trim()))
+                add(ChatDelta.Done)
+            }
+        }
     }
 
     private fun fail(message: String): List<ChatDelta> {

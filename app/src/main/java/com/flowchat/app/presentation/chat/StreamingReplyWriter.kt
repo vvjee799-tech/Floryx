@@ -81,7 +81,11 @@ internal class StreamingReplyWriter(
             source.buffer(64).collect { delta ->
                 val now = clock()
                 when (delta) {
-                    is ChatDelta.Content -> { reducer.onTextDelta(delta.text, now = now); revision++ }
+                    is ChatDelta.Content -> {
+                        if (delta.replacesStreamedText) reducer.clearTrailingUnpublishedText()
+                        reducer.onTextDelta(delta.text, now = now)
+                        revision++
+                    }
                     is ChatDelta.Reasoning -> { reducer.onReasoningDelta(delta.text, now = now); revision++ }
                     is ChatDelta.FullResponse -> {
                         reducer.onReasoningDelta(delta.reasoningText, now = now)

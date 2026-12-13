@@ -153,9 +153,10 @@ class AssistantPanelPresenter internal constructor(
             runtime.observeFromAssistant(owner).collect { chat ->
                 val latest = chat.messages.lastOrNull { it.role == MessageRole.Assistant }
                 mutable.update { previous -> previous.copy(
-                    output = latest?.content.orEmpty().takeLast(16_000),
+                    output = if (chat.pendingInput != null) context.getString(R.string.ask_open)
+                        else latest?.content.orEmpty().takeLast(16_000),
                     modelName = chat.currentConversation?.modelName.orEmpty(),
-                    running = chat.isStreaming, paused = chat.deviceTaskPaused,
+                    running = chat.isStreaming || chat.pendingInput != null, paused = chat.deviceTaskPaused,
                     taskStatus = com.flowchat.app.presentation.chat.TaskPresentation.from(chat),
                     confirmation = chat.pendingDeviceActionConfirmation,
                     configurationLabel = chat.currentConversation?.let { conversation ->

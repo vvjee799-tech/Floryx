@@ -4,6 +4,29 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ReplyPolicyTest {
+    @Test fun unactivatedMiniMaxUsesTheActualModelAndOnlyLinksToBailianForKnownHosts() {
+        val p = com.flowchat.app.domain.model.ProviderConfig(displayName = "custom", baseUrl = "https://demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", defaultModel = "qwen-plus")
+        val raw = """HTTP 400: {"code":"InvalidParameter","message":"The product is not activated, please confirm that you have activated products and try again after activation.","request_id":"private-id"}"""
+        for (chinese in listOf(true, false)) {
+            val text = ReplyPolicy.errorMessage(raw, chinese, p, "MiniMax/MiniMax-M4")
+            assertTrue(text.contains("MiniMax"))
+            assertTrue(text.contains("https://bailian.console.aliyun.com/cn-beijing/model/market"))
+            assertTrue(text.contains(if (chinese) "未开通" else "not activated"))
+            assertFalse(text.contains("private-id"))
+        }
+        assertFalse(ReplyPolicy.errorMessage(raw, true, p).contains("MiniMax"))
+        assertFalse(ReplyPolicy.errorMessage(raw, true, p.copy(baseUrl = "https://example.org"), "MiniMax/MiniMax-M4").contains("aliyun.com"))
+    }
+    @Test fun networkAbortAndResetHaveLocalizedRecoveryMessages() {
+        for (failure in listOf("Software caused connection abort", "Connection reset by peer", "read failed: ECONNABORTED")) {
+            val chinese = ReplyPolicy.errorMessage(failure, true)
+            assertTrue(chinese.contains("连接中断"))
+            assertTrue(chinese.contains("VPN"))
+            assertFalse(chinese.contains(failure))
+            assertTrue(ReplyPolicy.errorMessage(failure, false).contains("connection to the model provider"))
+        }
+        assertTrue(ReplyPolicy.errorMessage("HTTP 503: Connection reset by upstream", true).contains("模型服务暂时不可用"))
+    }
     @Test fun insufficientBalanceHasAnActionableMessageWithoutRawProviderJson() {
         val raw = "HTTP 402: {\"error\":{\"message\":\"Insufficient Balance (request_id: test-id)\"}}"
         for (chinese in listOf(true, false)) {

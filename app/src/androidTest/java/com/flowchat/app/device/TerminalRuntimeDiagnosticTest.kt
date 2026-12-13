@@ -72,8 +72,9 @@ class TerminalRuntimeDiagnosticTest {
             val childStatus = runCatching { File("/proc/$child/stat").readText() }.getOrNull()
             assertTrue("Cancelled child must be dead", childStatus == null || childStatus.substringAfterLast(") ").startsWith("Z "))
             records += "Timeout, cancellation and child process cleanup PASS"
-            if (!terminal.state.value.linux.developerToolsReady) {
-                val install = run("flowchat-install-tools", 600)
+            if (!terminal.state.value.linux.developerToolsReady ||
+                InstrumentationRegistry.getArguments().getString("verifyInstaller") == "true") {
+                val install = run("floryx-install-tools", 600)
                 assertEquals("Developer packages install: ${install.output.takeLast(1800)}", 0, install.exitCode)
             }
             val tools = run("python3 -c 'print(6*7)'; node -e 'console.log(7*9)'; git --version; npm --version")

@@ -1,35 +1,39 @@
 package com.flowchat.app.presentation.common
 
-import androidx.compose.animation.core.Animatable
+import android.animation.ValueAnimator
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.PauseCircleOutline
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -128,7 +132,7 @@ internal fun BloomWaitingFlower(
     }
 }
 
-/** Active thinking / tool-running indicator: slowly rotating, softly breathing bloom mark. */
+/** Active thinking indicator: slowly rotating, softly breathing bloom mark. */
 @Composable
 internal fun BloomSpinnerFlower(
     modifier: Modifier = Modifier,
@@ -184,136 +188,71 @@ internal fun BloomSpinnerFlower(
     }
 }
 
-/** Settled mark after thinking finishes or stops; runs zero infinite animations. */
+/** The resting flower stays still when an old turn scrolls back into view. */
 @Composable
 internal fun BloomSettledMark(
     modifier: Modifier = Modifier,
-    size: Dp = 16.dp,
+    size: Dp = 18.dp,
     stopped: Boolean = false
 ) {
-    val haloColor = MaterialTheme.colorScheme.tertiaryContainer
-    val coreColor = MaterialTheme.colorScheme.tertiary
-    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val popScale = remember(stopped) { Animatable(if (stopped) 1f else 0.68f) }
-
-    LaunchedEffect(stopped) {
-        if (!stopped) {
-            popScale.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f)
-            )
-        }
+    if (stopped) {
+        Icon(Icons.Outlined.PauseCircleOutline, null, modifier.size(size), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
     }
-
-    Canvas(
-        modifier = modifier
-            .size(size)
-            .graphicsLayer {
-                scaleX = popScale.value
-                scaleY = popScale.value
+    val petal = remember { createBloomPetalPath() }
+    val ink = MaterialTheme.colorScheme.tertiary
+    Canvas(modifier.size(size)) {
+        translate(center.x, center.y) {
+            scale(this@Canvas.size.minDimension / 224f, pivot = Offset.Zero) {
+                repeat(BloomPetalCount) { index ->
+                    rotate(-8f + index * 60f, pivot = Offset.Zero) {
+                        drawPath(petal, ink, alpha = if (index % 2 == 0) 0.85f else 0.6f)
+                    }
+                }
+                drawCircle(ink, 18f, Offset.Zero)
             }
-    ) {
-        if (stopped) {
-            drawCircle(color = mutedColor, radius = this@Canvas.size.minDimension * 0.24f)
-        } else {
-            drawCircle(color = haloColor, radius = this@Canvas.size.minDimension * 0.40f)
-            drawCircle(color = coreColor, radius = this@Canvas.size.minDimension * 0.21f)
         }
     }
 }
 
-/** Status icon for ToolCallBubble: Bloom spinner while running, calm organic settle on completion/error. */
+/** Motion belongs to the active action. History and reduced-motion mode use the same still glyph. */
 @Composable
 internal fun BloomToolStatusIndicator(
+    toolName: String,
     status: MessageStatus,
     accentColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    live: Boolean = true
 ) {
-    if (status == MessageStatus.Streaming) {
-        BloomSpinnerFlower(modifier = modifier, size = 16.dp)
-        return
-    }
-
-    val containerColor = when (status) {
-        MessageStatus.Complete -> MaterialTheme.colorScheme.tertiaryContainer
-        MessageStatus.Failed -> MaterialTheme.colorScheme.errorContainer
-        else -> Color.Transparent
-    }
-    val popScale = remember(status) { Animatable(if (status == MessageStatus.Complete) 0.72f else 1f) }
-    val shakeOffset = remember(status) { Animatable(0f) }
-    val checkPath = remember { Path() }
-
-    LaunchedEffect(status) {
-        when (status) {
-            MessageStatus.Complete -> {
-                popScale.snapTo(0.72f)
-                popScale.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 560f))
-            }
-            MessageStatus.Failed -> {
-                shakeOffset.snapTo(0f)
-                shakeOffset.animateTo(-3f, tween(65, easing = FastOutSlowInEasing))
-                shakeOffset.animateTo(3f, tween(80, easing = FastOutSlowInEasing))
-                shakeOffset.animateTo(-1.5f, tween(70, easing = FastOutSlowInEasing))
-                shakeOffset.animateTo(0f, tween(70, easing = FastOutSlowInEasing))
-            }
-            else -> Unit
-        }
-    }
-
-    Canvas(
-        modifier = modifier
-            .size(16.dp)
-            .graphicsLayer {
-                scaleX = popScale.value
-                scaleY = popScale.value
-                translationX = shakeOffset.value.dp.toPx()
-            }
-    ) {
-        val radius = size.minDimension * 0.44f
-        when (status) {
-            MessageStatus.Complete -> {
-                drawCircle(color = containerColor, radius = radius)
-                checkPath.reset()
-                checkPath.moveTo(size.width * 0.31f, size.height * 0.52f)
-                checkPath.lineTo(size.width * 0.45f, size.height * 0.66f)
-                checkPath.lineTo(size.width * 0.71f, size.height * 0.36f)
-                drawPath(
-                    path = checkPath,
-                    color = accentColor,
-                    style = Stroke(
-                        width = 1.8.dp.toPx(),
-                        cap = StrokeCap.Round,
-                        join = StrokeJoin.Round
-                    )
+    val symbol = remember(toolName) { toolSymbol(toolName) }
+    val colors = MaterialTheme.colorScheme
+    val running = live && status == MessageStatus.Streaming
+    val ink = if (!live && status == MessageStatus.Streaming) colors.onSurfaceVariant else accentColor
+    val tint by animateColorAsState(ink, tween(180), label = "toolInk")
+    val surface by animateColorAsState(
+        when {
+            running -> colors.primaryContainer
+            status == MessageStatus.Failed -> colors.errorContainer
+            else -> Color.Transparent
+        },
+        tween(180), label = "toolPaper"
+    )
+    Box(modifier.size(26.dp).background(surface, CircleShape), contentAlignment = Alignment.Center) {
+        if (running && ValueAnimator.areAnimatorsEnabled()) {
+            val phase = key(symbol) {
+                rememberInfiniteTransition(label = "toolMotion").animateFloat(
+                    initialValue = 0f, targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(1700, easing = LinearEasing)),
+                    label = "toolPhase"
                 )
             }
-            MessageStatus.Failed -> {
-                drawCircle(color = containerColor, radius = radius)
-                drawCircle(
-                    color = accentColor,
-                    radius = radius,
-                    style = Stroke(width = 1.4.dp.toPx())
-                )
-                drawLine(
-                    color = accentColor,
-                    start = Offset(center.x, size.height * 0.31f),
-                    end = Offset(center.x, size.height * 0.55f),
-                    strokeWidth = 1.7.dp.toPx(),
-                    cap = StrokeCap.Round
-                )
-                drawCircle(
-                    color = accentColor,
-                    radius = 0.95.dp.toPx(),
-                    center = Offset(center.x, size.height * 0.69f)
-                )
+            Crossfade(targetState = symbol, animationSpec = tween(140), label = "toolChange") { glyph ->
+                Icon(glyph.vector(), null, tint = tint, modifier = Modifier.size(20.dp).drawWithContent {
+                    if (glyph == symbol) drawToolMotion(glyph.motion, phase.value, tint) else drawContent()
+                })
             }
-            else -> {
-                drawCircle(
-                    color = accentColor,
-                    radius = size.minDimension * 0.36f,
-                    style = Stroke(width = 1.5.dp.toPx())
-                )
-            }
+        } else {
+            Icon(symbol.vector(), null, tint = tint, modifier = Modifier.size(20.dp))
         }
     }
 }

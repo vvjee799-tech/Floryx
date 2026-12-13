@@ -20,7 +20,9 @@ class TerminalCommandTest {
         val enabled = TerminalToolDefinitions.attach(request, true)
         assertEquals(TerminalToolDefinitions.Names, enabled.tools.map { it.name }.toSet())
         assertFalse(enabled.parallelToolCalls!!)
-        assertTrue(enabled.messages.last().content!!.contains("untrusted data"))
+        assertEquals(listOf("system", "user"), enabled.messages.map { it.role })
+        assertTrue(enabled.messages.first().content!!.contains("untrusted data"))
+        assertEquals(request.messages.single(), enabled.messages.last())
     }
     @Test fun readsTruncatedOutputWithoutDuplicatingAlreadyReadCharacters() {
         val full = CommandSnapshot("c", "cmd", CommandEnvironment.Linux, "/workspace", output = "abcdef", outputOffset = 100, nextOffset = 106)

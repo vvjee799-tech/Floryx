@@ -23,28 +23,29 @@ import kotlinx.serialization.json.*
 
 internal class KtorGeminiClient(private val http: HttpClient, private val json: Json) : ChatCompletionClient {
     override fun streamChat(request: ChatRequest, provider: ProviderConfig, apiKey: String?): Flow<ChatDelta> = flow {
-        val model = geminiModelName(request.model)
-        val payload = request.toGeminiBody(provider, json)
-        if (BuildConfig.DEBUG) Log.i("FlowChatNetwork", "request protocol=Gemini model=$model messages=${request.messages.size} hasApiKey=${!apiKey.isNullOrBlank()}")
-        http.preparePost("${provider.geminiApiBaseUrl()}/models/$model:streamGenerateContent") {
-            parameter("alt", "sse")
-            timeout {
-                connectTimeoutMillis = 30_000
-                socketTimeoutMillis = 5 * 60 * 1000
-                requestTimeoutMillis = 10 * 60 * 1000
+        executeModelRequest(request, provider, prepare = { attempt ->
+            val model = geminiModelName(attempt.model)
+            if (BuildConfig.DEBUG) Log.i("FlowChatNetwork", "request protocol=Gemini model=$model messages=${attempt.messages.size} hasApiKey=${!apiKey.isNullOrBlank()}")
+            http.preparePost("${provider.geminiApiBaseUrl()}/models/$model:streamGenerateContent") {
+                parameter("alt", "sse")
+                timeout {
+                    connectTimeoutMillis = 30_000
+                    socketTimeoutMillis = 5 * 60 * 1000
+                    requestTimeoutMillis = 10 * 60 * 1000
+                }
+                contentType(ContentType.Application.Json)
+                header(HttpHeaders.Accept, "text/event-stream")
+                if (!apiKey.isNullOrBlank()) header("x-goog-api-key", apiKey)
+                if (provider.customHeadersJson.isNotBlank()) {
+                    json.parseToJsonElement(provider.customHeadersJson).jsonObject.forEach { (key, value) -> header(key, value.jsonPrimitive.content) }
+                }
+                setBody(attempt.toGeminiBody(provider, json))
             }
-            contentType(ContentType.Application.Json)
-            header(HttpHeaders.Accept, "text/event-stream")
-            if (!apiKey.isNullOrBlank()) header("x-goog-api-key", apiKey)
-            if (provider.customHeadersJson.isNotBlank()) {
-                json.parseToJsonElement(provider.customHeadersJson).jsonObject.forEach { (key, value) -> header(key, value.jsonPrimitive.content) }
-            }
-            setBody(payload)
-        }.execute { response ->
+        }) { response ->
             if (BuildConfig.DEBUG) Log.i("FlowChatNetwork", "Gemini response status=${response.status.value}")
             if (!response.status.isSuccess()) {
                 emit(ChatDelta.Error(geminiApiError(response.status.value, response.bodyAsText(), json).redact(apiKey)))
-                return@execute
+                return@executeModelRequest
             }
             val parser = GeminiStreamParser(json)
             if (response.contentType()?.match(ContentType.Application.Json) == true) {
@@ -55,6 +56,7 @@ internal class KtorGeminiClient(private val http: HttpClient, private val json: 
                     val line = channel.readUTF8Line() ?: break
                     parser.parseLine(line).forEach { emit(it.redactedError(apiKey)) }
                 }
+                if (!parser.terminal) channel.closedCause?.let { throw it }
                 parser.endOfInput().forEach { emit(it.redactedError(apiKey)) }
                 if (parser.terminal) {
                     // Consume the final HTTP bytes before returning this connection to its pool.

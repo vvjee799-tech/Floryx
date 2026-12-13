@@ -40,7 +40,7 @@ class TerminalArchiveDiagnosticTest {
             linux.prepare()
             assertTrue(linux.state.value.toString(), linux.state.value.ready)
             val registry = ManagedCommandRegistry()
-            val command = "printf FRESH_LINUX_OK; test -x /usr/local/bin/flowchat-install-tools"
+            val command = "printf FRESH_LINUX_OK; test -x /usr/local/bin/floryx-install-tools && test -x /usr/local/bin/flowchat-install-tools"
             val started = registry.start(command, CommandEnvironment.Linux, "/workspace", 10, linux.processSpec("archive-qa", command, "/workspace"))
             withTimeout(15_000) { while (registry.read(started.id).isRunning) delay(50) }
             val result = registry.read(started.id)

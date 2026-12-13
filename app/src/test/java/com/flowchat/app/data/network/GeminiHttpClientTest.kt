@@ -9,6 +9,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
 import io.ktor.serialization.kotlinx.json.json
+import java.net.SocketException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
@@ -26,6 +27,21 @@ class GeminiHttpClientTest {
     private fun http(engine: MockEngine) = HttpClient(engine) {
         install(HttpTimeout)
         install(ContentNegotiation) { json(this@GeminiHttpClientTest.json) }
+    }
+
+    @Test fun nativeGeminiRecoversFromAnEarlySocketAbort() = runTest {
+        var calls = 0
+        val engine = MockEngine {
+            if (++calls == 1) throw SocketException("Software caused connection abort")
+            respond("""{"candidates":[{"content":{"parts":[{"text":"recovered"}]},"finishReason":"STOP"}]}""",
+                headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        }
+        http(engine).use { client ->
+            val deltas = KtorOpenAiCompatibleClient(client, json).streamChat(request, provider, "test-key").toList()
+            assertTrue(deltas.contains(ChatDelta.Content("recovered")))
+            assertEquals(ChatDelta.Done, deltas.last())
+        }
+        assertEquals(2, calls)
     }
 
     @Test fun existingOpenAiConfigurationsUseNativeAuthAndStreamingWithoutKeysInTheUrl() = runTest {

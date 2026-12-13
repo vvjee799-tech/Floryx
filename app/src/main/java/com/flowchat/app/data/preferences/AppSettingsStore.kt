@@ -16,7 +16,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 data class AppSettings(
-    val memoryEnabled: Boolean = true,
+    val memoryEnabled: Boolean = false,
     val powerModeEnabled: Boolean = false,
     val powerConnectionMode: PowerConnectionMode = PowerConnectionMode.Shizuku,
     val backgroundExecutionEnabled: Boolean = false,
@@ -24,14 +24,14 @@ data class AppSettings(
     val installId: String = "",
     val usageTrackingEnabled: Boolean = false,
     val commandExecutionEnabled: Boolean = false,
-    val photoAnswerEnabled: Boolean = true,
+    val photoAnswerEnabled: Boolean = false,
     val floatingBallEnabled: Boolean = false,
     val defaultWorkspace: com.flowchat.app.domain.workspace.WorkspaceLocation? = null,
     /** Process-local: even switching away and back invalidates an older phone plan. */
     val deviceConfigurationVersion: Long = 0L,
     val assistantModelSelection: AssistantModelSelection? = null,
     val executionPermissionMode: ExecutionPermissionMode = ExecutionPermissionMode.RequestReview,
-    val behaviorPolicyEnabled: Boolean = false
+    val behaviorPolicyEnabled: Boolean = true
 )
 
 @Singleton
@@ -58,7 +58,7 @@ class AppSettingsStore private constructor(
         }?.apply()
     }
 
-    fun setUsageTrackingEnabled(enabled: Boolean) = update("usage_tracking_enabled", enabled) { copy(usageTrackingEnabled = enabled) }
+    fun setUsageTrackingEnabled(enabled: Boolean) = update(UsageTrackingEnabledKey, enabled) { copy(usageTrackingEnabled = enabled) }
 
     @Synchronized fun setDefaultWorkspace(location: com.flowchat.app.domain.workspace.WorkspaceLocation?) {
         mutableState.value = mutableState.value.copy(defaultWorkspace = location)
@@ -67,7 +67,7 @@ class AppSettingsStore private constructor(
 
     fun setCommandExecutionEnabled(enabled: Boolean) = update(CommandExecutionKey, enabled) { copy(commandExecutionEnabled = enabled) }
 
-    fun setPhotoAnswerEnabled(enabled: Boolean) = update("photo_answer_enabled", enabled) { copy(photoAnswerEnabled = enabled) }
+    fun setPhotoAnswerEnabled(enabled: Boolean) = update(PhotoAnswerEnabledKey, enabled) { copy(photoAnswerEnabled = enabled) }
 
     fun setFloatingBallEnabled(enabled: Boolean) = update(FloatingBallEnabledKey, enabled) { copy(floatingBallEnabled = enabled) }
 
@@ -80,7 +80,7 @@ class AppSettingsStore private constructor(
         update(PowerModeEnabledKey, enabled) { copy(powerModeEnabled = enabled) }
 
     fun setBackgroundExecutionEnabled(enabled: Boolean) =
-        update("background_execution_enabled", enabled) { copy(backgroundExecutionEnabled = enabled) }
+        update(BackgroundExecutionEnabledKey, enabled) { copy(backgroundExecutionEnabled = enabled) }
 
     @Synchronized fun setPowerConnectionMode(mode: PowerConnectionMode) {
         val previous = mutableStateOfOrCurrent()
@@ -108,11 +108,17 @@ class AppSettingsStore private constructor(
         preferences?.edit()?.putBoolean(key, value)?.apply()
     }
 
-    private companion object {
-        const val PreferencesName = "app_controls"
+    internal companion object {
+        internal const val PreferencesName = "app_controls"
+        internal const val DefaultsSchemaVersionKey = "defaults_schema_version"
+        internal const val CurrentDefaultsSchemaVersion = 2
+        internal const val MigratedFromLegacyDefaultsKey = "migrated_from_legacy_defaults"
         const val CommandExecutionKey = "command_execution_enabled"
         const val BehaviorPolicyEnabledKey = "behavior_policy_enabled"
         const val MemoryEnabledKey = "memory_enabled"
+        const val PhotoAnswerEnabledKey = "photo_answer_enabled"
+        const val UsageTrackingEnabledKey = "usage_tracking_enabled"
+        const val BackgroundExecutionEnabledKey = "background_execution_enabled"
         const val PowerModeEnabledKey = "power_mode_enabled"
         const val PowerConnectionModeKey = "power_connection_mode"
         const val ExecutionPermissionModeKey = "execution_permission_mode"
@@ -127,32 +133,79 @@ class AppSettingsStore private constructor(
         const val InstallIdKey = "install_id"
 
         fun SharedPreferences.loadSettings(): AppSettings {
+            val existingSchemaVersion = getInt(DefaultsSchemaVersionKey, 0)
+            val isLegacyUpgrade = existingSchemaVersion < CurrentDefaultsSchemaVersion && all.isNotEmpty()
+            val editor = edit()
+            var dirty = false
+
             val installId = getString(InstallIdKey, null)?.takeIf { it.isNotBlank() }
-                ?: UUID.randomUUID().toString().also { edit().putString(InstallIdKey, it).apply() }
+                ?: UUID.randomUUID().toString().also {
+                    editor.putString(InstallIdKey, it)
+                    dirty = true
+                }
             val powerModeEnabled = if (contains(PowerModeEnabledKey)) {
                 getBoolean(PowerModeEnabledKey, false)
-            } else {
+            } else if (isLegacyUpgrade) {
                 val migrated = getBoolean(AppUsageEnabledKey, false) ||
                     getBoolean(RecentActivityEnabledKey, false) ||
                     getBoolean(DeviceAssistantEnabledKey, false) ||
                     getBoolean(FloatingAssistantEnabledKey, false) ||
                     getBoolean(ForceStopEnabledKey, false)
-                edit().putBoolean(PowerModeEnabledKey, migrated).apply()
+                editor.putBoolean(PowerModeEnabledKey, migrated)
+                dirty = true
                 migrated
+            } else {
+                false
             }
-            val photoAnswerEnabled = getBoolean("photo_answer_enabled", true)
+            val photoAnswerEnabled = if (contains(PhotoAnswerEnabledKey)) {
+                getBoolean(PhotoAnswerEnabledKey, false)
+            } else if (isLegacyUpgrade) {
+                editor.putBoolean(PhotoAnswerEnabledKey, true)
+                dirty = true
+                true
+            } else {
+                false
+            }
             val floatingBallEnabled = if (contains(FloatingBallEnabledKey)) {
                 getBoolean(FloatingBallEnabledKey, false)
-            } else {
+            } else if (isLegacyUpgrade) {
                 (powerModeEnabled || photoAnswerEnabled).also { migrated ->
-                    edit().putBoolean(FloatingBallEnabledKey, migrated).apply()
+                    editor.putBoolean(FloatingBallEnabledKey, migrated)
+                    dirty = true
                 }
+            } else {
+                false
             }
+            val memoryEnabled = if (contains(MemoryEnabledKey)) {
+                getBoolean(MemoryEnabledKey, false)
+            } else if (isLegacyUpgrade) {
+                editor.putBoolean(MemoryEnabledKey, true)
+                dirty = true
+                true
+            } else {
+                false
+            }
+            val behaviorPolicyEnabled = if (contains(BehaviorPolicyEnabledKey)) {
+                getBoolean(BehaviorPolicyEnabledKey, true)
+            } else if (isLegacyUpgrade) {
+                editor.putBoolean(BehaviorPolicyEnabledKey, false)
+                dirty = true
+                false
+            } else {
+                true
+            }
+            if (existingSchemaVersion < CurrentDefaultsSchemaVersion) {
+                editor.putInt(DefaultsSchemaVersionKey, CurrentDefaultsSchemaVersion)
+                if (isLegacyUpgrade) editor.putBoolean(MigratedFromLegacyDefaultsKey, true)
+                dirty = true
+            }
+            if (dirty) editor.apply()
+
             return AppSettings(
-                memoryEnabled = getBoolean(MemoryEnabledKey, true),
-                usageTrackingEnabled = getBoolean("usage_tracking_enabled", false),
+                memoryEnabled = memoryEnabled,
+                usageTrackingEnabled = getBoolean(UsageTrackingEnabledKey, false),
                 powerModeEnabled = powerModeEnabled,
-                backgroundExecutionEnabled = getBoolean("background_execution_enabled", false),
+                backgroundExecutionEnabled = getBoolean(BackgroundExecutionEnabledKey, false),
                 powerConnectionMode = PowerConnectionMode.entries.firstOrNull {
                     it.name == getString(PowerConnectionModeKey, null)
                 } ?: PowerConnectionMode.Shizuku,
@@ -168,7 +221,7 @@ class AppSettingsStore private constructor(
                 executionPermissionMode = ExecutionPermissionMode.entries.firstOrNull {
                     it.name == getString(ExecutionPermissionModeKey, null)
                 } ?: ExecutionPermissionMode.RequestReview,
-                behaviorPolicyEnabled = getBoolean(BehaviorPolicyEnabledKey, false)
+                behaviorPolicyEnabled = behaviorPolicyEnabled
             )
         }
     }

@@ -3,17 +3,15 @@ package com.flowchat.app.presentation.overlay
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.hardware.input.InputManager
+import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
@@ -112,11 +110,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.flowchat.app.presentation.common.BloomSpinnerFlower
+import com.flowchat.app.presentation.common.BloomToolStatusIndicator
+import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.presentation.common.FlowIconButton
 import com.flowchat.app.presentation.common.bloomPalette
 import com.flowchat.app.presentation.common.pressFade
-import androidx.core.app.NotificationCompat
-import androidx.core.app.ServiceCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -128,7 +126,6 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
-import com.flowchat.app.MainActivity
 import com.flowchat.app.R
 import com.flowchat.app.domain.terminal.TerminalToolDefinitions
 import com.flowchat.app.ui.theme.AppAppearance
@@ -175,7 +172,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
     private var anchorX = 0
     private var anchorY = 0
     private var watchingPanelX: Int? = null
-    private var appearance by mutableStateOf(AppAppearance.System)
+    private var appearance by mutableStateOf(AppAppearance.Light)
     private var dockEdge by mutableStateOf(FloatingDockEdge.Right)
     private var docked by mutableStateOf(false)
     private var draggingOrb = false
@@ -196,16 +193,17 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         windowManager = getSystemService(WindowManager::class.java)
         appearance = AppAppearance.load(this)
-        startForegroundServiceNotification()
         createOverlayView()
         answerBannerWindow = AnswerBannerWindow(this, onOpen = { owner ->
             startActivity(AnswerModeNavigation.intent(this, owner))
             bridge.dismissAnswerBanner()
         }, onDismiss = bridge::dismissAnswerBanner)
+        val notifications = getSystemService(NotificationManager::class.java)
+        notifications.cancel(LegacyReadyNotificationId)
         // Remove completed-answer notifications left by the earlier notification-based implementation.
-        getSystemService(NotificationManager::class.java).activeNotifications
+        notifications.activeNotifications
             .filter { it.tag?.startsWith("photo-answer:") == true }.forEach {
-                getSystemService(NotificationManager::class.java).cancel(it.tag, it.id)
+                notifications.cancel(it.tag, it.id)
             }
         observeVisibility()
         serviceScope.launch {
@@ -232,16 +230,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         }
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!FloatingAssistantPermission.isGranted(this)) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        appearance = AppAppearance.load(this)
-        return START_NOT_STICKY
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onBind(intent: Intent?): IBinder = Binder()
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -457,7 +446,8 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
                     streaming = state.isStreaming,
                     busy = interactions > 0,
                     captureHidden = captureHidden,
-                    confirmationId = state.pendingDeviceActionConfirmation?.requestId,
+                    confirmationId = state.pendingDeviceActionConfirmation?.requestId
+                        ?: state.conversationId?.takeIf { state.needsInput }?.let { "question:$it" },
                     orbState = resolveFloatingOrbState(state, question)
                 )
             }.distinctUntilChanged().collect { (shouldShow, streaming, busy, captureHidden, confirmationId, orbState) ->
@@ -502,7 +492,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         runCatching {
             windowManager.addView(overlayContainer, layoutParams)
             overlayAttached = true
-        }.onFailure { stopSelf() }
+        }.onFailure { removeOverlay() }
     }
 
     private fun removeOverlay() {
@@ -553,7 +543,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
         val capsuleWidth = dp(FloatingCapsuleWidthDp)
         val capsuleHeight = dp(FloatingCapsuleHeightDp)
         val passive = expanded && watching
-        val confirming = expanded && bridge.state.value.pendingDeviceActionConfirmation != null
+        val confirming = expanded && (bridge.state.value.pendingDeviceActionConfirmation != null || bridge.state.value.needsInput)
         val controlsWidth = controlsView.width.takeIf { it > 0 } ?: dp(160)
         val controlsHeight = maxOf(dp(48), controlsView.height)
         val panelWidth = overlayView.width.takeIf { it > 0 }
@@ -602,7 +592,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
             layoutParams.width = capsuleWidth
             layoutParams.height = capsuleHeight
         }
-        // Only the explicit confirmation is interactive; it never opens the keyboard.
+        // Confirmation and the link to the in-app questionnaire need touch but no keyboard focus.
         val a11yMode = if (confirming) View.IMPORTANT_FOR_ACCESSIBILITY_YES
             else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         overlayContainer.importantForAccessibility = a11yMode
@@ -628,7 +618,7 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
                     windowManager.addView(controlsContainer, controlsLayoutParams)
                     controlsAttached = true
                 }
-            }.onFailure { stopSelf() }
+            }.onFailure { removeOverlay() }
         } else {
             removeControls()
         }
@@ -832,48 +822,10 @@ class FloatingAssistantService : Service(), LifecycleOwner, ViewModelStoreOwner,
             .apply()
     }
 
-    private fun startForegroundServiceNotification() {
-        val manager = getSystemService(NotificationManager::class.java)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    NotificationChannelId,
-                    getString(R.string.floating_assistant),
-                    NotificationManager.IMPORTANCE_LOW
-                ).apply {
-                    description = getString(R.string.floating_assistant_notification_description)
-                    setShowBadge(false)
-                }
-            )
-        }
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val notification = NotificationCompat.Builder(this, NotificationChannelId)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(getString(R.string.floating_assistant_running))
-            .setContentText(getString(R.string.floating_assistant_notification_description))
-            .setContentIntent(openIntent)
-            .setOngoing(true)
-            .setSilent(true)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build()
-        val foregroundType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        } else {
-            0
-        }
-        ServiceCompat.startForeground(this, NotificationId, notification, foregroundType)
-    }
-
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).roundToInt()
 
     private companion object {
-        const val NotificationChannelId = "floating_assistant"
-        const val NotificationId = 1207
+        const val LegacyReadyNotificationId = 1207
         const val PositionPreferences = "floating_assistant_position"
         const val PositionXKey = "position_x"
         const val PositionYKey = "position_y"
@@ -1486,6 +1438,15 @@ internal fun ExpandedAssistantPanel(
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) { Text(stringResource(R.string.floating_confirmation_allow)) }
                 }
+            } else if (state.needsInput && state.conversationId != null) {
+                val context = androidx.compose.ui.platform.LocalContext.current
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = {
+                        context.startActivity(AnswerModeNavigation.intent(context, state.conversationId))
+                        onCollapse()
+                    }) { Text(stringResource(R.string.ask_open)) }
+                    TextButton(onClick = onStop) { Text(stringResource(R.string.stop)) }
+                }
             } else {
                 Box(
                     modifier = Modifier
@@ -1578,7 +1539,17 @@ private fun FloatingProgressStatus(state: FloatingAssistantState, modifier: Modi
     Column(modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (phase.isActive) {
-                BloomSpinnerFlower(size = 16.dp)
+                val tool = when (phase) {
+                    FloatingTaskPhase.UsingTool -> state.activeToolName
+                    FloatingTaskPhase.PreparingCommand, FloatingTaskPhase.RunningCommand ->
+                        state.activeToolName ?: TerminalToolDefinitions.Run
+                    else -> null
+                }
+                if (tool != null) {
+                    BloomToolStatusIndicator(tool, MessageStatus.Streaming, MaterialTheme.colorScheme.primary)
+                } else {
+                    BloomSpinnerFlower(size = 16.dp)
+                }
                 Spacer(Modifier.width(8.dp))
             }
             Text(

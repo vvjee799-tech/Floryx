@@ -28,7 +28,7 @@ object GeminiNetworkModule {
         followRedirects = false
         engine {
             config {
-                // Retrying a generation request can bill twice. Surface failures for an explicit retry.
+                // Keep retries at the model dispatch boundary, where each attempt is budgeted.
                 retryOnConnectionFailure(false)
                 followRedirects(false)
                 followSslRedirects(false)

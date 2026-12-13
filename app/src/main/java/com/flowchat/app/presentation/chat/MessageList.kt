@@ -39,10 +39,10 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.flowchat.app.R
 import com.flowchat.app.domain.model.Message
-import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.presentation.common.pressFade
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 private const val BottomMessageAnchorKey = "bottom-message-anchor"
@@ -84,8 +84,10 @@ internal fun MessageList(
     statusKey: Any? = null, statusContent: (@Composable () -> Unit)? = null
 ) {
     key(messages.firstOrNull()?.conversationId) {
-        ConversationMessageList(messages, assistantAvatarPath, userAvatarPath, showAvatars, modifier,
-            hasOlderMessages, onLoadOlder, statusKey, statusContent)
+        CompositionLocalProvider(LocalHistoryMarkdown provides remember { HistoryMarkdown() }) {
+            ConversationMessageList(messages, assistantAvatarPath, userAvatarPath, showAvatars, modifier,
+                hasOlderMessages, onLoadOlder, statusKey, statusContent)
+        }
     }
 }
 
@@ -102,10 +104,13 @@ private fun ConversationMessageList(
     val isCompactHeight = configuration.screenHeightDp < 480
     val useSideJumpRail = isCompactHeight && configuration.screenWidthDp >= 480
     val displayMessages = remember(messages) { groupChatMessages(messages) }
-    val lastEntry = displayMessages.lastOrNull()
-    val lastMessage = lastEntry?.message
-    val lastBlock = lastEntry?.timelineBlocks?.lastOrNull()
-    val activeReasoning = displayMessages.lastOrNull { it.reasoning?.status == MessageStatus.Streaming }?.reasoning
+    val history = LocalHistoryMarkdown.current
+    val entries by rememberUpdatedState(displayMessages)
+    LaunchedEffect(listState, history, hasOlderMessages) {
+        snapshotFlow { listState.firstVisibleItemIndex }.collectLatest { first ->
+            history?.prefetch(entries, first - if (hasOlderMessages) 1 else 0)
+        }
+    }
     var followLatest by remember { mutableStateOf(true) }
     val viewportTracker = remember { ViewportHeightTracker() }
     var readingViewportHeight by remember { mutableIntStateOf(0) }
@@ -135,6 +140,11 @@ private fun ConversationMessageList(
     LaunchedEffect(latestUserId) {
         if (latestUserId != previousUserId && latestUserId != null &&
             messages.indexOfFirst { it.id == latestUserId } > messages.indexOfFirst { it.id == tailAtUserChange }) {
+            // Sending from history is a deliberate navigation, not incremental reply growth.
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            if (!followLatest || lastVisible < bottomAnchorIndex - 2) {
+                listState.requestScrollToItem(bottomAnchorIndex)
+            }
             followLatest = true
         }
         previousUserId = latestUserId
@@ -171,24 +181,14 @@ private fun ConversationMessageList(
             listState.requestScrollToItem(snapIndex, 0)
         }
     }
-    LaunchedEffect(
-        lastMessage?.id,
-        lastMessage?.content,
-        activeReasoning?.reasoningContent,
-        lastEntry?.timelineBlocks?.size,
-        lastBlock,
-        followLatest,
-        statusKey
-    ) {
-        if (followLatest && displayMessages.isNotEmpty()) {
-            listState.requestScrollToItem(bottomAnchorIndex)
-        }
+    LaunchedEffect(followLatest) {
+        if (followLatest) listState.followMessageBottom()
     }
     val jumpLabel = stringResource(R.string.jump_to_latest)
     val jumpToLatestAction = {
-        followLatest = true
         scope.launch {
             listState.animateScrollToItem(bottomAnchorIndex)
+            followLatest = true
         }
         Unit
     }
@@ -251,11 +251,17 @@ private fun ConversationMessageList(
                 }
             }
             items(displayMessages, key = { it.stableKey }) { entry ->
+                // A provider may deliver its first text and completion in the same frame.
+                // Keep this across the waiting -> answer transition, never replay history.
+                var sawStream by remember { mutableStateOf(entry.isTurnStreaming) }
+                if (entry.isTurnStreaming && !sawStream) SideEffect { sawStream = true }
                 when {
                     entry.timelineBlocks.isNotEmpty() -> AssistantTimelineBubble(
                         entry = entry,
                         assistantAvatarPath = assistantAvatarPath,
-                        showAvatars = showAvatars
+                        showAvatars = showAvatars,
+                        animateTail = (sawStream || entry.isTurnStreaming) &&
+                            (entry.isTurnStreaming || entry.message.status == MessageStatus.Complete)
                     )
                     entry.activity.isNotEmpty() -> ReplyActivity(entry)
                     else -> MessageBubble(entry.message, assistantAvatarPath, userAvatarPath, showAvatars, entry.reasoning)

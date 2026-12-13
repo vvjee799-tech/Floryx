@@ -27,7 +27,11 @@
     <string name="assistant_name">AI nickname</string>
     <string name="assistant_avatar">AI avatar</string>
     <string name="show_avatars">Show avatars</string>
-    <string name="message_hint">Message…</string>
+    <string name="greeting_chat">Let’s chat…</string>
+    <string name="greeting_do">What shall we do…</string>
+    <string name="greeting_ideas">Any ideas today…</string>
+    <string name="message_to_floryx">Message Floryx…</string>
+    <string name="message_to">Message %1$s…</string>
     <string name="create_conversation_to_chat">Create a conversation before chatting</string>
     <string name="send">Send</string>
     <string name="stop">Stop</string>
@@ -296,7 +300,6 @@
     <string name="force_stop_confirmation_title">Force stop %1$s?</string>
     <string name="force_stop_confirmation_message">Unsaved work in %1$s may be lost.</string>
     <string name="continue_action">Continue</string>
-    <string name="floating_assistant">Floating assistant</string>
     <string name="floating_ball_title">Floating ball</string>
     <string name="floating_assistant_description">Follow progress beside other apps. Long press the bubble to send a screenshot of the current screen to your configured model for an answer.</string>
     <string name="screen_question_action">Capture screen and ask the assistant</string>
@@ -312,8 +315,6 @@
     <string name="screen_question_failed">Could not capture and send this screen. No image was sent. Check screen capture access and try again.</string>
     <string name="floating_assistant_permission">Allow display over other apps</string>
     <string name="floating_assistant_permission_required">Overlay permission is required before the assistant can appear outside Floryx.</string>
-    <string name="floating_assistant_running">Floryx assistant is ready</string>
-    <string name="floating_assistant_notification_description">Shows conversation progress while Floryx works with another app.</string>
     <string name="floating_assistant_browsing_app">Browsing %1$s</string>
     <string name="floating_assistant_working">Working in the background</string>
     <string name="floating_assistant_thinking">Thinking…</string>
@@ -379,6 +380,11 @@
     <string name="settings_preferences">Preferences</string>
     <string name="settings_about">About</string>
     <string name="settings_about_version">v%1$s (%2$d)</string>
+    <string name="settings_feedback">Feedback</string>
+    <string name="settings_feedback_gmail">Feedback via Gmail</string>
+    <string name="settings_feedback_qq">Feedback via QQ Mail</string>
+    <string name="settings_feedback_email_address">Email address</string>
+    <string name="settings_feedback_copy_address">Copy address</string>
     <string name="memory_count">%1$d saved</string>
     <string name="provider_quick_setup">Add a provider</string>
     <string name="provider_quick_setup_hint">Choose a provider to configure its API key.</string>
@@ -449,7 +455,6 @@
     <string name="terminal_settings_summary">Linux workspace and system commands</string>
     <string name="message_actions">Message actions</string>
     <string name="reply_activity">Activity</string>
-    <string name="tool_running_elapsed">Running for %1$d sec</string>
     <string name="tool_action_run_command">run command</string>
     <string name="floating_status_ready">Ready</string>
     <string name="floating_status_thinking">Waiting for model</string>
@@ -458,8 +463,8 @@
     <string name="floating_status_command">Command running</string>
     <string name="floating_status_tool">Performing action</string>
     <string name="floating_status_confirmation">Waiting for approval</string>
-    <string name="floating_status_paused">Task paused</string>
-    <string name="floating_status_finished">Turn ended</string>
+    <string name="floating_status_paused">Paused</string>
+    <string name="floating_status_finished">Completed</string>
     <string name="floating_status_stopped">Task stopped</string>
     <string name="floating_status_failed">Task interrupted</string>
     <string name="floating_status_elapsed">Elapsed %1$d sec</string>
@@ -470,13 +475,14 @@
     <string name="floating_confirmation_reject">Decline</string>
     <string name="usage_title">Usage and balance</string>
     <string name="usage_enable">Show usage and balance</string>
-    <string name="behavior_policy_title">Clear built-in prompt</string>
+    <string name="behavior_policy_title">Uncensored mode</string>
     <string name="usage_setting_description">Show token usage and account balance. DeepSeek only for now.</string>
     <string name="usage_empty">No usage recorded</string>
     <string name="usage_unsupported">DeepSeek only</string>
     <string name="usage_missing">Usage not reported</string>
     <string name="usage_details">Recorded input: %1$s tokens\nRecorded output: %2$s tokens\nKnown cache hits: %3$s tokens\nUsage reported: %4$d / %5$d requests</string>
     <string name="usage_incomplete">Incomplete: some requests did not report usage.</string>
+    <string name="usage_cache_rate">Cache hit rate for inputs with cache details: %1$s</string>
     <string name="usage_cache_unknown">Some requests lack cache details. Totals use provider-reported counts.</string>
     <string name="usage_explanation">Counts requests in this chat while tracking is on, including tool calls, context summaries and memory extraction. Turning it off keeps existing records.\n\nBalance comes from the official DeepSeek API. It is the available account balance, not this chat’s spending. Third-party providers are not supported.</string>
     <string name="balance_amount">Balance %1$s</string>

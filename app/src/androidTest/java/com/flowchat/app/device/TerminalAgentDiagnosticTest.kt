@@ -9,7 +9,7 @@ import com.flowchat.app.R
 import com.flowchat.app.diagnostics.AttachmentDiagnosticsEntryPoint
 import com.flowchat.app.diagnostics.TerminalDiagnosticsEntryPoint
 import com.flowchat.app.diagnostics.DeviceDiagnosticsEntryPoint
-import com.flowchat.app.presentation.overlay.FloatingAssistantService
+import com.flowchat.app.presentation.overlay.FloatingAssistantBinding
 import com.flowchat.app.presentation.overlay.FloatingTaskPhase
 import com.flowchat.app.domain.device.PowerConnectionMode
 import com.flowchat.app.domain.model.*
@@ -39,6 +39,7 @@ class TerminalAgentDiagnosticTest {
         val original = entry.settings().state.value
         val checkOverlay = InstrumentationRegistry.getArguments().getString("runOverlayCommandDiagnostics") == "true"
         val bridge = EntryPointAccessors.fromApplication(context, DeviceDiagnosticsEntryPoint::class.java).bridge()
+        val overlayBinding = FloatingAssistantBinding(context)
         val automation by lazy { instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES) }
         suspend fun watchCommand() {
             check(android.provider.Settings.canDrawOverlays(context)) { "Previously granted overlay permission required" }
@@ -48,7 +49,7 @@ class TerminalAgentDiagnosticTest {
                 putExtra("overlay_probe", true)
             })
             withTimeout(5_000) { while (bridge.appInForeground.value) delay(100) }
-            context.startForegroundService(Intent(context, FloatingAssistantService::class.java))
+            check(overlayBinding.bind())
             var output: android.view.View? = null
             withTimeout(5_000) {
                 while (output == null) {
@@ -206,6 +207,7 @@ class TerminalAgentDiagnosticTest {
             File(context.getExternalFilesDir(null), "terminal-agent-results.txt").writeText(
                 "PASS: 20-second command waits locally with live elapsed time, exactly 2 model calls and no polling, grouped activity disclosure, user cancellation, Python/Node execution, persisted output and Linux without Power. Root task consent checked when enabled.")
         } finally {
+            overlayBinding.close()
             entry.terminal().cancelAll()
             entry.settings().setCommandExecutionEnabled(original.commandExecutionEnabled)
             entry.settings().setPowerModeEnabled(original.powerModeEnabled)

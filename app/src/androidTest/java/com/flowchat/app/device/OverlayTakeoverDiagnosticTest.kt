@@ -1,9 +1,7 @@
 package com.flowchat.app.device
 
-import android.app.ActivityManager
 import android.app.UiAutomation
 import android.content.ComponentName
-import android.content.Intent
 import android.graphics.PointF
 import android.graphics.Rect
 import android.os.Build
@@ -23,7 +21,7 @@ import com.flowchat.app.diagnostics.DeviceDiagnosticsEntryPoint
 import com.flowchat.app.diagnostics.TerminalDiagnosticsEntryPoint
 import com.flowchat.app.domain.device.DeviceTaskControl
 import com.flowchat.app.presentation.chat.DeviceActionConfirmationUi
-import com.flowchat.app.presentation.overlay.FloatingAssistantService
+import com.flowchat.app.presentation.overlay.FloatingAssistantBinding
 import com.flowchat.app.presentation.overlay.FloatingAssistantState
 import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
@@ -183,10 +181,7 @@ class OverlayTakeoverDiagnosticTest {
         private val originalSettings = settings.state.value
         private val originalState = bridge.state.value
         private val originalAccessibility = readEnabledAccessibilityServices()
-        private val overlayService = Intent(context, FloatingAssistantService::class.java)
-        @Suppress("DEPRECATION")
-        private val serviceWasRunning = context.getSystemService(ActivityManager::class.java).getRunningServices(Int.MAX_VALUE)
-            .any { it.service == ComponentName(context, FloatingAssistantService::class.java) }
+        private val overlayBinding = FloatingAssistantBinding(context)
         private val tasks = mutableListOf<DeviceTaskControl.Task>()
         private var fixtureStarted = false
         private var changedSettings = false
@@ -203,7 +198,7 @@ class OverlayTakeoverDiagnosticTest {
             changedSettings = true
             settings.setPowerModeEnabled(true)
             settings.setBackgroundExecutionEnabled(false)
-            context.startForegroundService(overlayService)
+            check(overlayBinding.bind())
             shell("am start -W -f 0x10008000 -n ${instrumentation.context.packageName}/${DeviceAutomationFixtureActivity::class.java.name} --ez overlay_probe true")
             fixtureStarted = true
             await("disposable fixture foreground") {
@@ -366,9 +361,9 @@ class OverlayTakeoverDiagnosticTest {
                     instrumentation.waitForIdleSync()
                     delay(250)
                     bridge.publish(originalState)
-                    if (serviceWasRunning) context.startForegroundService(overlayService) else context.stopService(overlayService)
                 }
             }
+            restore { overlayBinding.close() }
             restore { if (changedSettings) rebindAuthorizedAccessibility() }
             failure?.let { throw it }
         }

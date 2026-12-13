@@ -64,6 +64,8 @@ data class TaskRunMetadata(
     val postconditionEvidence: List<TaskPostconditionEvidence> = emptyList(),
     val effects: List<TaskEffectRecord> = emptyList(),
     val authorization: TaskAuthorization = TaskAuthorization(),
+    val pendingInput: Clarification? = null,
+    val answeredInput: Clarification? = null,
     val completedEffects: List<TaskRecoveryConcern> = emptyList()
 ) {
     fun encode(): String = json.encodeToString(this)
@@ -80,6 +82,7 @@ data class TaskRunMetadata(
 object TaskRecoveryGate {
     private val json = Json { ignoreUnknownKeys = true }
     private val readOnlyTools = setOf(
+        ClarificationTool.Name,
         "observe_screen", "wait_for_screen", "get_device_status", "get_device_time",
         "get_foreground_app", "get_app_usage_summary", "get_recent_app_activity", "web_search",
         "read_attachment", "read_task_history", "workspace_status", "workspace_list", "workspace_read", "workspace_stat", "workspace_search",

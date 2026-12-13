@@ -51,7 +51,8 @@ internal fun ConversationHistory(
     header: @Composable () -> Unit = {},
     footer: @Composable () -> Unit = {},
     searchQuery: String = "",
-    overlayFooter: Boolean = false
+    overlayFooter: Boolean = false,
+    runningIds: Set<String> = emptySet()
 ) {
     var archived by rememberSaveable { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Conversation?>(null) }
@@ -119,6 +120,7 @@ internal fun ConversationHistory(
                         HistoryRow(
                             conversation = conversation,
                             active = conversation.id == currentId,
+                            running = conversation.id in runningIds,
                             onSelect = { onSelect(conversation.id) },
                             onOpenActions = { sheetTarget = conversation }
                         )
@@ -167,6 +169,7 @@ internal fun ConversationHistory(
 private fun HistoryRow(
     conversation: Conversation,
     active: Boolean,
+    running: Boolean,
     onSelect: () -> Unit,
     onOpenActions: () -> Unit
 ) {
@@ -198,6 +201,11 @@ private fun HistoryRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
+        if (running) {
+            Spacer(Modifier.width(8.dp))
+            val label = stringResource(R.string.terminal_running)
+            com.flowchat.app.presentation.common.BloomSpinnerFlower(Modifier.semantics { contentDescription = label })
+        }
         if (conversation.isPinned) {
             Spacer(Modifier.width(8.dp))
             Icon(

@@ -7,6 +7,14 @@ import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.model.ReplyPhase
 import com.flowchat.app.domain.model.ToolStepStatus
 
+/** Old messages can lack a finish time or contain timestamps from different clocks. */
+internal fun MessageBlock.ToolStep.elapsedLabel(): String? {
+    val end = finishedAt ?: return null
+    if (status == ToolStepStatus.Running || startedAt <= 0L || end <= startedAt) return null
+    val elapsed = end - startedAt
+    return if (elapsed < 100L) "<0.1s" else formatThinkingDuration(elapsed)
+}
+
 internal sealed interface TimelineSegment {
     val stableId: String
 

@@ -21,5 +21,5 @@ do
     fi
     printf 'Repository attempt failed; trying the next mirror.\n'
 done
-printf 'Could not install development tools. Check the network and run flowchat-install-tools again.\n' >&2
+printf 'Could not install development tools. Check the network and run floryx-install-tools again.\n' >&2
 exit 1

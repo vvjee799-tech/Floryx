@@ -769,7 +769,7 @@ class ChatScreenContractTest {
         assertTrue(modelSwitchBlock.contains("ProviderLogoImage("))
         assertTrue(modelSwitchBlock.contains("onThinkingEnabledChange"))
         assertTrue(modelSwitchBlock.contains("onThinkingEffortChange"))
-        assertTrue(modelSwitchBlock.contains("FlowSegmentedChoice("))
+        assertTrue(modelSwitchBlock.contains("ThinkingSlider("))
         assertTrue(modelSwitchBlock.contains("currentModelName?.takeIf"))
         assertTrue(modelSwitchBlock.contains("option.provider.displayName"))
         assertTrue(modelSwitchBlock.contains("option.modelName"))
@@ -941,9 +941,9 @@ class ChatScreenContractTest {
         assertFalse(settings.contains("R.string.behavior_policy_subtitle"))
         assertTrue(settings.contains("!appSettings.behaviorPolicyEnabled"))
         assertTrue(settings.contains("onBehaviorPolicyChange(!it)"))
-        assertTrue(strings.contains("<string name=\"behavior_policy_title\">Clear built-in prompt</string>"))
+        assertTrue(strings.contains("<string name=\"behavior_policy_title\">Uncensored mode</string>"))
         assertFalse(strings.contains("name=\"behavior_policy_subtitle\""))
-        assertTrue(zhStrings.contains("<string name=\"behavior_policy_title\">清空内置提示词</string>"))
+        assertTrue(zhStrings.contains("<string name=\"behavior_policy_title\">无审查模式</string>"))
         assertFalse(zhStrings.contains("name=\"behavior_policy_subtitle\""))
     }
 
@@ -1011,6 +1011,24 @@ class ChatScreenContractTest {
         assertTrue(strings.contains("name=\"settings_about_version\""))
         assertTrue(zhStrings.contains("name=\"settings_about\""))
         assertTrue(zhStrings.contains("name=\"settings_about_version\""))
+    }
+
+    @Test
+    fun appSettingsUsesRigidSquareMetallicSwitchForFourTargetToggles() {
+        val components = File("src/main/java/com/flowchat/app/presentation/common/FlowComponents.kt").readText()
+        val chatSource = File("src/main/java/com/flowchat/app/presentation/chat/ChatScreen.kt").readText()
+        val settings = chatSource.substring(chatSource.indexOf("internal fun AppSettingsScreen("), chatSource.indexOf("internal fun DeviceAssistantScreen("))
+        val squareSwitchBody = components.substring(components.indexOf("fun FlowSquareMetallicSwitch("))
+
+        assertTrue(components.contains("squareMetallic: Boolean = false"))
+        assertTrue(squareSwitchBody.contains("animateFloatAsState("))
+        assertTrue(squareSwitchBody.contains("CubicBezierEasing("))
+        assertFalse(squareSwitchBody.contains("spring("))
+        assertTrue(settings.contains("Modifier.testTag(\"floating_ball\"), squareMetallic = true"))
+        assertTrue(settings.contains("Modifier.testTag(\"photo_answer_enabled\"), squareMetallic = true"))
+        assertTrue(settings.contains("Modifier.testTag(\"usage_tracking\"), squareMetallic = true"))
+        assertTrue(settings.contains("Modifier.testTag(\"behavior_policy\"),\n                squareMetallic = true") ||
+            settings.contains("Modifier.testTag(\"behavior_policy\"),\r\n                squareMetallic = true"))
     }
 }
 

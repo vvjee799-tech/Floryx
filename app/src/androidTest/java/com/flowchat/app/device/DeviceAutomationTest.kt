@@ -189,6 +189,23 @@ class DeviceAutomationTest {
         assertTrue(gateway.pressHome().success)
     }
 
+    @Test fun enteringAQueryContainingPinDoesNotBlockFurtherClicks() = runBlocking {
+        startFixture()
+        val initial = screen()
+        val input = initial.elements.single { it.editable }
+        val query = "ping pinduoduo shopping PIN CVV"
+        val typed = gateway.inputText(input.index, query, true, initial.screenId)
+        assertTrue(typed.asToolContent(), typed.success)
+        val edited = requireNotNull(typed.screen)
+        assertFalse(edited.sensitive)
+        assertEquals(query, edited.elements.single { it.editable }.text)
+
+        val toggle = edited.elements.single { it.displayText == "Test toggle" }
+        val tapped = gateway.tapUiElement(toggle.index, false, edited.screenId)
+        assertTrue(tapped.asToolContent(), tapped.success)
+        assertEquals(true, tapped.screen?.elements?.single { it.displayText == "Test toggle" }?.checked)
+    }
+
     @Test fun readsRealAndroidSettingsAndNavigatesBackHome() = runBlocking {
         ensureService()
         shell("am start -W -a ${Settings.ACTION_SETTINGS}")

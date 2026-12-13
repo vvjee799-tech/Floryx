@@ -26,7 +26,10 @@ class ContextBudgetTest {
             assertEquals(ContextBudget.request(request, provider), estimator.request(request, provider))
             assertEquals(ContextBudget.request(request, provider), estimator.request(request, provider))
         }
-        listOf(request.copy(enableThinking = false), request.copy(tools = emptyList()),
+        listOf(request.copy(enableThinking = false), request.copy(tools = emptyList()), request.copy(allowNativeSearch = true),
+            request.copy(allowNativeSearch = false, messages = prefix + ChatRequestMessage("assistant", providerData = buildJsonArray {
+                add(buildJsonObject { put("type", "web_search_call"); put("id", "ws") })
+            })),
             request.copy(maxTokens = 131_072), request.copy(messages = prefix + ChatRequestMessage("tool", "Frame",
                 toolCallId = "call", images = listOf(ChatImage("image/png", "a".repeat(100_000)))))).forEach {
             assertEquals(ContextBudget.request(it, provider), estimator.request(it, provider))

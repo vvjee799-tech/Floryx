@@ -13,6 +13,8 @@ import com.flowchat.app.domain.device.DeviceSafetyState
 data class ChatUiState(
     val conversations: List<Conversation> = emptyList(),
     val currentConversation: Conversation? = null,
+    val runningConversationIds: Set<String> = emptySet(),
+    val awaitingFirstMessage: Boolean = false,
     val messages: List<Message> = emptyList(),
     val hasOlderMessages: Boolean = false,
     val providers: List<ProviderConfig> = emptyList(),
@@ -48,6 +50,8 @@ data class ChatUiState(
     val shizukuState: ShizukuConnectionState = ShizukuConnectionState(),
     val accessibilityState: AccessibilityConnectionState = AccessibilityConnectionState(),
     val deviceSafetyState: DeviceSafetyState = DeviceSafetyState(),
+    val pendingInput: com.flowchat.app.domain.chat.Clarification? = null,
+    val editableInput: com.flowchat.app.domain.chat.Clarification? = null,
     val pendingDeviceActionConfirmation: DeviceActionConfirmationUi? = null,
     val awaitingConfirmationConversationId: String? = null,
     val errorMessage: String? = null

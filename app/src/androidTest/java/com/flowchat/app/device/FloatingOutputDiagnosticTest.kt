@@ -2,7 +2,6 @@ package com.flowchat.app.device
 
 import android.app.UiAutomation
 import android.content.ComponentName
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.hardware.input.InputManager
@@ -21,7 +20,7 @@ import com.flowchat.app.data.device.FlowChatAccessibilityService
 import com.flowchat.app.diagnostics.DeviceDiagnosticsEntryPoint
 import com.flowchat.app.diagnostics.TerminalDiagnosticsEntryPoint
 import com.flowchat.app.domain.device.DeviceSwipeDirection
-import com.flowchat.app.presentation.overlay.FloatingAssistantService
+import com.flowchat.app.presentation.overlay.FloatingAssistantBinding
 import com.flowchat.app.presentation.overlay.FloatingAssistantState
 import com.flowchat.app.ui.theme.AppAppearance
 import dagger.hilt.android.EntryPointAccessors
@@ -119,12 +118,13 @@ class FloatingOutputDiagnosticTest {
         val previousPowerMode = settings.state.value.powerModeEnabled
         val previousState = bridge.state.value
         val previousAppearance = AppAppearance.load(context)
+        val overlayBinding = FloatingAssistantBinding(context)
         try {
             settings.setPowerModeEnabled(true)
             if (InstrumentationRegistry.getArguments().getString("overlayAppearance") == "dark") {
                 AppAppearance.save(context, AppAppearance.Dark)
             }
-            context.startForegroundService(Intent(context, FloatingAssistantService::class.java))
+            check(overlayBinding.bind())
             // Each appearance run needs a fresh fixture; otherwise the previous run's touch
             // counter survives in the separate test APK and makes pass-through checks fail.
             shell("am start -W -f 0x10008000 -n ${instrumentation.context.packageName}/${DeviceAutomationFixtureActivity::class.java.name} --ez overlay_probe true")
@@ -282,6 +282,7 @@ class FloatingOutputDiagnosticTest {
             assertEquals(bubbleBounds.width(), bounds(requireNotNull(window("FloryxOutput"))).width())
             report("Transparent corners, 48dp bounds, repeated collapse and foreground/background restoration passed.")
         } finally {
+            overlayBinding.close()
             AppAppearance.save(context, previousAppearance)
             settings.setPowerModeEnabled(previousPowerMode)
             bridge.publish(previousState)

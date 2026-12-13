@@ -42,7 +42,9 @@ object ChatRequestFactory {
                 } else emptyList(), localMessageId = message.id))
             }
             TaskExecutionHistory.context(turn)?.let { add(ChatRequestMessage("assistant", it, historical = true)) }
-            turn.filter { it.role == MessageRole.Assistant && it.replyPhase == ReplyPhase.Answer &&
+            // Preference transcripts are quoted history, never a fresh instruction or authorization.
+            turn.filter { it.role == MessageRole.Assistant && (it.replyPhase == ReplyPhase.Answer ||
+                it.blocks.any { block -> block.id.startsWith("preferences:") }) &&
                 it.status == MessageStatus.Complete && it.content.isNotBlank() }.forEach { message ->
                 add(ChatRequestMessage("assistant", message.content.withAttachment(message),
                     localMessageId = message.id, historical = true))
@@ -51,18 +53,20 @@ object ChatRequestFactory {
         // The context manager owns compaction. Never silently delete an unsummarized turn here.
         val conversationMessages = projectedTurns.flatten()
         val contextInsertIndex = conversationMessages.indexOfLast { it.role == MessageRole.User.apiRole }
-        val latestUserPrefix = buildLatestUserPrefix(relevantMemories, thinkingFormat.takeIf { conversation.enableThinking })
+        // Preserve the original user text and attachment prefix when this turn becomes history.
+        val memories = relevantMemories.map { it.trim() }.filter { it.isNotEmpty() }.take(MaxRelevantMemories)
+        val format = thinkingFormat?.trim().orEmpty()
 
         val apiMessages = buildList {
-            val prompt = conversation.systemPrompt.trim()
-            val systemContent = buildString {
-                if (includeBehaviorPolicy) append(ReplyPolicy.instructions)
-                if (prompt.isNotEmpty()) {
-                    if (isNotEmpty()) append("\n\n")
-                    append(prompt.asConversationSystemPrompt())
+            val prompt = conversation.systemPrompt
+            val systemContent = if (!includeBehaviorPolicy) prompt else buildString {
+                append(ReplyPolicy.instructions)
+                if (conversation.enableThinking && format.isNotEmpty() && contextInsertIndex >= 0) {
+                    append("\n\n<thinking-format>\n$format\n</thinking-format>")
                 }
+                if (prompt.isNotBlank()) append("\n\n" + prompt.trim().asConversationSystemPrompt())
             }
-            if (systemContent.isNotEmpty()) {
+            if (systemContent.isNotBlank()) {
                 add(ChatRequestMessage(role = MessageRole.System.apiRole, content = systemContent))
             }
             checkpoint?.takeIf { it.conversationId == conversation.id }?.let {
@@ -75,8 +79,10 @@ object ChatRequestFactory {
                 if (context.isNotEmpty() && index == contextInsertIndex) {
                     add(ChatRequestMessage(role = MessageRole.System.apiRole, content = context))
                 }
-                if (index == contextInsertIndex && latestUserPrefix.isNotEmpty()) {
-                    add(message.copy(content = message.content.orEmpty().withLatestUserPrefix(latestUserPrefix)))
+                if (index == contextInsertIndex && memories.isNotEmpty()) {
+                    val quoted = memories.joinToString("\n") { it.replace("<", "&lt;").replace(">", "&gt;") }
+                    add(message.copy(content = message.content.orEmpty() +
+                        "\n\n<relevant-memories>\n$quoted\n</relevant-memories>"))
                 } else {
                     add(message)
                 }
@@ -116,35 +122,6 @@ object ChatRequestFactory {
         appendLine("<temporary_context>")
         appendLine(this@asTemporaryContext)
         append("</temporary_context>")
-    }
-
-    private fun buildLatestUserPrefix(relevantMemories: List<String>, thinkingFormat: String?): String =
-        buildString {
-            val memoryLines = relevantMemories
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .take(MaxRelevantMemories)
-            if (memoryLines.isNotEmpty()) {
-                appendLine("<relevant-memories>")
-                appendLine(memoryLines.joinToString(separator = "\n"))
-                appendLine("</relevant-memories>")
-            }
-
-            val format = thinkingFormat?.trim().orEmpty()
-            if (format.isNotEmpty()) {
-                if (isNotEmpty()) appendLine()
-                appendLine("<thinking-format>")
-                appendLine(format)
-                appendLine("</thinking-format>")
-            }
-        }.trim()
-
-    private fun String.withLatestUserPrefix(prefix: String): String = buildString {
-        appendLine(prefix)
-        appendLine()
-        appendLine("<user-message>")
-        appendLine(this@withLatestUserPrefix)
-        append("</user-message>")
     }
 
     private fun String.withAttachment(message: Message): String {

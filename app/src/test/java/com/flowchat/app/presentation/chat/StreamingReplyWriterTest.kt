@@ -12,6 +12,17 @@ import org.junit.Test
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class StreamingReplyWriterTest {
+    @Test fun finalCitationsReplaceOnlyTheStreamedAnswer() = runTest {
+        val result = StreamingReplyWriter("", "").collect(flow {
+            emit(ChatDelta.Reasoning("checking"))
+            emit(ChatDelta.Content("Answer"))
+            emit(ChatDelta.Content("Answer [source](<https://example.org>)", replacesStreamedText = true))
+            emit(ChatDelta.Done)
+        }, { _, _ -> }, {})
+        assertEquals("Answer [source](<https://example.org>)", result.content)
+        assertEquals("checking", result.reasoning)
+    }
+
     @Test fun batchesFastFragmentsWithoutLosingFinalTextOrReasoning() = runTest {
         val published = mutableListOf<ReplySnapshot>()
         val saved = mutableListOf<ReplySnapshot>()

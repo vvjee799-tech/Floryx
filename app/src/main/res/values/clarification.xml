@@ -1,0 +1,21 @@
+<resources>
+    <string name="ask_single">Single choice</string>
+    <string name="ask_multi">Select multiple</string>
+    <string name="ask_recommended">Recommended</string>
+    <string name="ask_fold">Collapse questions</string>
+    <string name="ask_resume">Continue answering</string>
+    <string name="ask_empty">No answer yet</string>
+    <string name="ask_draft">Draft · %1$s</string>
+    <string name="ask_note">Add a note…</string>
+    <string name="ask_custom">Or write your own answer…</string>
+    <string name="ask_erase">Clear text</string>
+    <string name="ask_later">Later</string>
+    <string name="ask_back">Back</string>
+    <string name="ask_next">Next</string>
+    <string name="ask_submit">Submit</string>
+    <string name="ask_count">Selected · %1$d</string>
+    <string name="ask_custom_used">Using custom answer</string>
+    <string name="ask_choose">Select or write an answer</string>
+    <string name="ask_open">Open chat to answer</string>
+    <string name="ask_write">Write an answer</string>
+</resources>

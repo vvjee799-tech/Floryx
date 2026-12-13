@@ -53,6 +53,7 @@
 ### 1. 🧠 多模型原生集成与长上下文治理
 
 - **丰富的模型连接**：内置 **ChatGPT、DeepSeek、Gemini、Claude、Qwen、GLM、Kimi、Grok、MiniMax、Doubao** 共 10 家预设服务商图标与配置模板，同时支持任意自定义 OpenAI 兼容接口；支持模型列表拉取、会话级可选模型筛选与思考程度调节。
+- **模型原生联网搜索**默认由模型根据任务需要决定是否使用，适用于 OpenAI、DeepSeek、Gemini、Claude、Grok、通义千问和智谱 GLM 官方接口中的部分模型。无需另配搜索密钥，搜索词由服务商处理，可能产生额外费用。自定义中转站沿用原有请求方式，后台记忆整理和上下文压缩不启用搜索。
 - **Google Gemini 原生协议**：直接对接官方 `streamGenerateContent` 与独立 OkHttp 客户端，完整支持思考预算（`thinkingBudget` / `thinkingLevel`）、推理摘要及签名工具续轮。
 - **DeepSeek 1M 上下文与余额看板**：深度适配 DeepSeek 全系列百万上下文窗口与预算预留，并提供官方 API 账户余额与请求级 Token 用量统计（含缓存命中统计）。
 - **任务检查点与语义压缩**：参考结构化检查点机制对长对话进行无损边界摘要与压缩，持久化任务状态与进度，支持中断恢复与原文证据按需回查（详见 [检查点与压缩说明](docs/context-checkpoints.md)）。

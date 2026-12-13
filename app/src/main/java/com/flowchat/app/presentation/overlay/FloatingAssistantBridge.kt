@@ -32,6 +32,7 @@ data class FloatingAssistantState(
     val photoAnswerEnabled: Boolean = true,
     val errorMessage: String? = null,
     val progress: FloatingTaskProgress? = null,
+    val needsInput: Boolean = false,
     val pendingDeviceActionConfirmation: DeviceActionConfirmationUi? = null
 ) {
     companion object {
@@ -125,6 +126,7 @@ data class FloatingAssistantState(
                     startedAt = startedAt.takeIf { phase.isActive },
                     statusDetail = status.activeStepSummary.takeIf { phase.isActive }
                 ),
+                needsInput = state.pendingInput != null,
                 pendingDeviceActionConfirmation = state.pendingDeviceActionConfirmation
             )
         }

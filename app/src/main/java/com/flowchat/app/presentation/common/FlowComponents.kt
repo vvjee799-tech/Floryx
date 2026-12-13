@@ -2,7 +2,9 @@ package com.flowchat.app.presentation.common
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -35,10 +37,12 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
@@ -186,7 +190,8 @@ fun FlowGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.()
 
 @Composable
 fun FlowToggleRow(title: String, description: String?, checked: Boolean, onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier, enabled: Boolean = true, icon: ImageVector? = null) {
+    modifier: Modifier = Modifier, enabled: Boolean = true, icon: ImageVector? = null,
+    squareMetallic: Boolean = false) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp)
@@ -212,7 +217,11 @@ fun FlowToggleRow(title: String, description: String?, checked: Boolean, onCheck
                 .semantics { contentDescription = title },
             contentAlignment = Alignment.CenterEnd
         ) {
-            FlowSwitch(checked, enabled = enabled, pressed = pressed)
+            if (squareMetallic) {
+                FlowSquareMetallicSwitch(checked, enabled = enabled, pressed = pressed)
+            } else {
+                FlowSwitch(checked, enabled = enabled, pressed = pressed)
+            }
         }
     }
 }
@@ -327,6 +336,141 @@ fun FlowSwitch(checked: Boolean, enabled: Boolean = true, pressed: Boolean = fal
                 size = Size(widthPx, heightPx),
                 cornerRadius = CornerRadius(heightPx * 0.5f, heightPx * 0.5f)
             )
+        }
+    }
+}
+
+@Composable
+fun FlowSquareMetallicSwitch(checked: Boolean, enabled: Boolean = true, pressed: Boolean = false) {
+    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val progress by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = tween(durationMillis = 160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+        label = "squareSwitchProgress"
+    )
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) MaterialTheme.colorScheme.primary
+        else if (light) Color(0xFFE2DED3) else Color(0xFF35332B),
+        animationSpec = tween(160),
+        label = "squareSwitchTrack"
+    )
+    val trackBorderColor by animateColorAsState(
+        targetValue = if (checked) {
+            if (light) Color(0xFF8E3A1E) else Color(0xFFC46B4D)
+        } else {
+            if (light) Color(0xFFCFC9BC) else Color(0xFF4A463C)
+        },
+        animationSpec = tween(160),
+        label = "squareSwitchTrackBorder"
+    )
+
+    val trackCorner = 5.dp
+    Box(
+        modifier = Modifier
+            .size(width = 48.dp, height = 28.dp)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clip(RoundedCornerShape(trackCorner))
+            .background(trackColor)
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val borderPx = 1.dp.toPx()
+            val trackRadius = trackCorner.toPx()
+            // Recessed top channel shadow inside the track.
+            drawLine(
+                color = if (checked) {
+                    if (light) Color(0x473A160A) else Color(0x59231914)
+                } else {
+                    if (light) Color(0x242C2924) else Color(0x73000000)
+                },
+                start = Offset(trackRadius * 0.7f, borderPx * 1.1f),
+                end = Offset(size.width - trackRadius * 0.7f, borderPx * 1.1f),
+                strokeWidth = 1.2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawRoundRect(
+                color = trackBorderColor,
+                topLeft = Offset(borderPx * 0.5f, borderPx * 0.5f),
+                size = Size(size.width - borderPx, size.height - borderPx),
+                cornerRadius = CornerRadius(trackRadius, trackRadius),
+                style = Stroke(width = borderPx)
+            )
+
+            val padPx = 3.dp.toPx()
+            val thumbSizePx = 22.dp.toPx()
+            val thumbRadius = 3.dp.toPx()
+            val thumbLeft = padPx + (size.width - padPx * 2f - thumbSizePx) * progress
+            val thumbTop = (size.height - thumbSizePx) * 0.5f
+            val isPressed = pressed && enabled
+
+            // Crisp contact shadow beneath the rigid metal slider.
+            val shadowOffset = if (isPressed) 0.8.dp.toPx() else 1.4.dp.toPx()
+            drawRoundRect(
+                color = if (light) Color(0x362C2924) else Color(0x66000000),
+                topLeft = Offset(thumbLeft, thumbTop + shadowOffset),
+                size = Size(thumbSizePx, thumbSizePx),
+                cornerRadius = CornerRadius(thumbRadius, thumbRadius)
+            )
+
+            val metalStops = if (light) {
+                listOf(Color(0xFFFFFFFF), Color(0xFFF2EFEA), Color(0xFFDCD7CC), Color(0xFFEAE7DF), Color(0xFFC9C3B7))
+            } else {
+                listOf(Color(0xFFF4F0E8), Color(0xFFE1DCD1), Color(0xFFC6BFB2), Color(0xFFD6D0C4), Color(0xFFB3ACA0))
+            }
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    colors = metalStops,
+                    start = Offset(thumbLeft, thumbTop),
+                    end = Offset(thumbLeft + thumbSizePx * 0.9f, thumbTop + thumbSizePx)
+                ),
+                topLeft = Offset(thumbLeft, thumbTop),
+                size = Size(thumbSizePx, thumbSizePx),
+                cornerRadius = CornerRadius(thumbRadius, thumbRadius)
+            )
+            if (isPressed) {
+                drawRoundRect(
+                    color = Color.Black.copy(alpha = 0.06f),
+                    topLeft = Offset(thumbLeft, thumbTop),
+                    size = Size(thumbSizePx, thumbSizePx),
+                    cornerRadius = CornerRadius(thumbRadius, thumbRadius)
+                )
+            }
+
+            // Metallic rim and top/bottom chamfered bevel.
+            drawRoundRect(
+                color = if (light) Color(0xFFBDB6A8) else Color(0xFF8C8578),
+                topLeft = Offset(thumbLeft + borderPx * 0.5f, thumbTop + borderPx * 0.5f),
+                size = Size(thumbSizePx - borderPx, thumbSizePx - borderPx),
+                cornerRadius = CornerRadius(thumbRadius, thumbRadius),
+                style = Stroke(width = borderPx)
+            )
+            drawLine(
+                color = Color.White.copy(alpha = if (light) 0.92f else 0.72f),
+                start = Offset(thumbLeft + thumbRadius, thumbTop + borderPx * 1.1f),
+                end = Offset(thumbLeft + thumbSizePx - thumbRadius, thumbTop + borderPx * 1.1f),
+                strokeWidth = 0.9.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = if (light) Color(0x57787164) else Color(0x6B23201A),
+                start = Offset(thumbLeft + thumbRadius, thumbTop + thumbSizePx - borderPx * 1.1f),
+                end = Offset(thumbLeft + thumbSizePx - thumbRadius, thumbTop + thumbSizePx - borderPx * 1.1f),
+                strokeWidth = 0.9.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+
+            // Twin centered vertical etched grip grooves.
+            val centerX = thumbLeft + thumbSizePx * 0.5f
+            val grooveOffset = 1.75.dp.toPx()
+            val grooveTop = thumbTop + (thumbSizePx - 9.dp.toPx()) * 0.5f
+            val grooveBottom = grooveTop + 9.dp.toPx()
+            val grooveStroke = 1.dp.toPx()
+            val grooveHighlightShift = 0.6.dp.toPx()
+            val grooveDark = if (light) Color(0x61635E53) else Color(0x7A403B33)
+            val grooveLight = Color.White.copy(alpha = if (light) 0.72f else 0.52f)
+            listOf(centerX - grooveOffset, centerX + grooveOffset).forEach { gx ->
+                drawLine(grooveDark, Offset(gx, grooveTop), Offset(gx, grooveBottom), strokeWidth = grooveStroke, cap = StrokeCap.Round)
+                drawLine(grooveLight, Offset(gx + grooveHighlightShift, grooveTop), Offset(gx + grooveHighlightShift, grooveBottom), strokeWidth = 0.6.dp.toPx(), cap = StrokeCap.Round)
+            }
         }
     }
 }

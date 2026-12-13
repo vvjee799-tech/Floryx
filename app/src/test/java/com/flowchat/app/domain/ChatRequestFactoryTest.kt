@@ -197,7 +197,7 @@ class ChatRequestFactoryTest {
     }
 
     @Test
-    fun injectsConfiguredThinkingFormatImmediatelyBeforeLatestUserMessage() {
+    fun keepsThinkingFormatInTheStableSystemPrefix() {
         val request = ChatRequestFactory.create(
             conversation = Conversation(
                 id = "c1",
@@ -214,18 +214,8 @@ class ChatRequestFactoryTest {
         )
 
         assertEquals(listOf("system", "user", "assistant", "user"), request.messages.map { it.role })
-        assertEquals(
-            """
-            <thinking-format>
-            用中文输出可展示思考；先检查人设，再回答。
-            </thinking-format>
-
-            <user-message>
-            继续
-            </user-message>
-            """.trimIndent(),
-            request.messages.last().content
-        )
+        assertTrue(request.messages.first().content.orEmpty().contains("<thinking-format>\n用中文输出可展示思考；先检查人设，再回答。\n</thinking-format>"))
+        assertEquals("继续", request.messages.last().content)
     }
 
     @Test
@@ -241,7 +231,7 @@ class ChatRequestFactoryTest {
     }
 
     @Test
-    fun placesTemporaryContextBeforePrefixedLatestUserMessage() {
+    fun placesTemporaryContextBeforeLatestUserMessage() {
         val request = ChatRequestFactory.create(
             conversation = Conversation(id = "c1", providerId = "p1", modelName = "deepseek-v4-flash"),
             messages = listOf(
@@ -255,22 +245,12 @@ class ChatRequestFactoryTest {
 
         assertEquals(listOf("system", "user", "assistant", "system", "user"), request.messages.map { it.role })
         assertTrue(request.messages[3].content.orEmpty().contains("<temporary_context>"))
-        assertEquals(
-            """
-            <thinking-format>
-            思考格式
-            </thinking-format>
-
-            <user-message>
-            新问题
-            </user-message>
-            """.trimIndent(),
-            request.messages[4].content
-        )
+        assertTrue(request.messages.first().content.orEmpty().contains("<thinking-format>\n思考格式\n</thinking-format>"))
+        assertEquals("新问题", request.messages.last().content)
     }
 
     @Test
-    fun prependsRelevantMemoriesBeforeThinkingFormatInsideLatestUserMessage() {
+    fun keepsRetrievedMemoriesOutOfSystemAndAfterUserText() {
         val request = ChatRequestFactory.create(
             conversation = Conversation(id = "c1", providerId = "p1", modelName = "deepseek-v4-flash"),
             messages = listOf(
@@ -284,23 +264,8 @@ class ChatRequestFactoryTest {
         )
 
         assertEquals(listOf("system", "user"), request.messages.map { it.role })
-        assertEquals(
-            """
-            <relevant-memories>
-            Captain：用户喜欢冷静语气
-            猫娘：回复要保持轻松
-            </relevant-memories>
-
-            <thinking-format>
-            先检查人设。
-            </thinking-format>
-
-            <user-message>
-            现在继续写
-            </user-message>
-            """.trimIndent(),
-            request.messages.last().content
-        )
+        assertTrue(request.messages.first().content.orEmpty().contains("<thinking-format>\n先检查人设。\n</thinking-format>"))
+        assertEquals("现在继续写\n\n<relevant-memories>\nCaptain：用户喜欢冷静语气\n猫娘：回复要保持轻松\n</relevant-memories>", request.messages.last().content)
     }
 
     @Test
@@ -450,25 +415,33 @@ class ChatRequestFactoryTest {
         assertTrue(request.messages.none { it.content.orEmpty().contains("<thinking-format>") })
     }
 
-    @Test fun omitsBehaviorPolicyWhenDisabledWhileKeepingUserSystemPrompt() {
-        val blankPromptRequest = ChatRequestFactory.create(
-            Conversation(id = "c", providerId = "p", modelName = "test"),
-            listOf(Message(conversationId = "c", role = MessageRole.User, content = "你好")),
-            includeBehaviorPolicy = false
-        )
-        assertEquals(listOf("user"), blankPromptRequest.messages.map { it.role })
-        assertTrue(blankPromptRequest.messages.none { it.content.orEmpty().contains("# Floryx response behavior") })
+    @Test fun clearingBuiltInsOmitsBlankSystemMessagesAndThinkingFormat() {
+        for (prompt in listOf("", "  \n\t")) {
+            val request = ChatRequestFactory.create(
+                Conversation(id = "c", providerId = "p", modelName = "test", systemPrompt = prompt, enableThinking = true),
+                listOf(Message(conversationId = "c", role = MessageRole.User, content = "你好")),
+                thinkingFormat = "内置思考格式",
+                includeBehaviorPolicy = false
+            )
+            assertEquals("user", request.messages.single().role)
+            assertEquals("你好", request.messages.single().content)
+            assertTrue(request.enableThinking)
+        }
+    }
 
-        val customPromptRequest = ChatRequestFactory.create(
-            Conversation(id = "c", providerId = "p", modelName = "test", systemPrompt = "保持简洁"),
+    @Test fun clearingBuiltInsPreservesCustomPromptVerbatimAndKeepsRelevantMemories() {
+        val prompt = "  保持简洁\n  用中文回答。\n"
+        val request = ChatRequestFactory.create(
+            Conversation(id = "c", providerId = "p", modelName = "test", systemPrompt = prompt, enableThinking = true),
             listOf(Message(conversationId = "c", role = MessageRole.User, content = "你好")),
+            thinkingFormat = "内置思考格式",
+            relevantMemories = listOf("喜欢蓝色"),
             includeBehaviorPolicy = false
         )
-        assertEquals(listOf("system", "user"), customPromptRequest.messages.map { it.role })
-        val systemContent = customPromptRequest.messages.first().content.orEmpty()
-        assertTrue(!systemContent.contains("# Floryx response behavior"))
-        assertTrue(systemContent.startsWith("# Floryx conversation instructions"))
-        assertTrue(systemContent.contains("保持简洁"))
+        assertEquals(listOf("system", "user"), request.messages.map { it.role })
+        assertEquals(prompt, request.messages.first().content)
+        assertEquals("你好\n\n<relevant-memories>\n喜欢蓝色\n</relevant-memories>",
+            request.messages.last().content)
     }
 
     private fun expectedSystemPrompt(prompt: String): String = buildString {

@@ -546,7 +546,7 @@ class ChatTaskRuntimeTest {
         val bridge = FloatingAssistantBridge()
         val runtime = ChatTaskRuntime(chats, FakeProviderRepository(provider), client, FakeAppUsageReader(),
             FakeAppLauncher(), FakeDeviceAssistantGateway(), FakePromptProfileRepository(), FakeMemoryRepository(),
-            AppSettingsStore(AppSettings(powerModeEnabled = false, memoryEnabled = false)), floatingAssistantBridge = bridge,
+            AppSettingsStore(AppSettings(powerModeEnabled = false, memoryEnabled = false, photoAnswerEnabled = true)), floatingAssistantBridge = bridge,
             contextDispatcher = dispatcher).also { testModels += it }
         backgroundScope.launch { runtime.uiState.collect {} }
         advanceUntilIdle()
@@ -810,6 +810,8 @@ class ChatTaskRuntimeTest {
         advanceUntilIdle()
         assertEquals(2, client.requests.size)
         assertEquals("用户希望默认用中文交流。", memory.records.single().summary)
+        assertTrue(client.requests.first().allowNativeSearch)
+        assertFalse(client.requests[1].allowNativeSearch)
         assertFalse(client.requests[1].messages.any { it.content.orEmpty().contains("这是助手的回答") })
         viewModel.updateInput("你好")
         viewModel.send()
@@ -875,7 +877,7 @@ class ChatTaskRuntimeTest {
     }
 
     @Test
-    fun searchIsNotOfferedAndUnsolicitedSearchCallsAreRejected() = runTest(dispatcher) {
+    fun nativeSearchDoesNotAuthorizeUnsolicitedLocalSearchCalls() = runTest(dispatcher) {
         val client = FakeChatCompletionClient(listOf(
             listOf(ChatDelta.ToolCalls(listOf(ChatToolCall("search", AgentToolDefinitions.WebSearchToolName, "{\"query\":\"test\"}")))),
             listOf(ChatDelta.Content("Search unavailable"), ChatDelta.Done)
@@ -887,8 +889,46 @@ class ChatTaskRuntimeTest {
         viewModel.send()
         advanceUntilIdle()
         assertTrue(client.requests.all { request -> request.tools.none { it.name == AgentToolDefinitions.WebSearchToolName } })
+        assertTrue(client.requests.first().allowNativeSearch)
         assertTrue(client.requests.last().messages.any { it.role == "tool" && it.content.orEmpty().contains("tool_unavailable") })
         collection.cancel()
+    }
+
+    @Test
+    fun unactivatedBailianMiniMaxStopsAfterOneRequestAndExplainsActivation() = runTest(dispatcher) {
+        val client = FakeChatCompletionClient(listOf(listOf(ChatDelta.Error(
+            """HTTP 400: {"code":"InvalidParameter","message":"The product is not activated, please confirm that you have activated products and try again after activation.","request_id":"private-id"}"""))))
+        val runtime = deviceTestViewModel(client, FakeDeviceAssistantGateway(), model = "MiniMax/MiniMax-M4",
+            providerBaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1")
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.updateInput("你好")
+        runtime.send()
+        advanceUntilIdle()
+        assertEquals("MiniMax/MiniMax-M4", client.requests.single().model)
+        val answer = runtime.uiState.value.messages.last()
+        assertEquals(MessageStatus.Failed, answer.status)
+        assertTrue(answer.content.contains("未开通"))
+        assertFalse(answer.content.contains("private-id"))
+    }
+
+    @Test
+    fun rejectedNativeSearchKeepsOtherTaskToolsAndRetriesOnce() = runTest(dispatcher) {
+        val client = FakeChatCompletionClient(listOf(
+            listOf(ChatDelta.Error("HTTP 400: web_search tool is not supported")),
+            listOf(ChatDelta.Content("No live results"), ChatDelta.Done)
+        ))
+        val runtime = deviceTestViewModel(client, FakeDeviceAssistantGateway(), model = "gpt-5.4-mini",
+            providerBaseUrl = "https://api.openai.com/v1")
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.updateInput("What changed today?")
+        runtime.send()
+        advanceUntilIdle()
+        assertEquals(listOf(true, false), client.requests.map { it.allowNativeSearch })
+        assertTrue(client.requests.first().tools.isNotEmpty())
+        assertEquals(client.requests.first().tools, client.requests.last().tools)
+        assertEquals("No live results", runtime.uiState.value.messages.last().content)
     }
 
     @Test
@@ -1528,6 +1568,7 @@ class ChatTaskRuntimeTest {
         vm.updateInput("按步骤完成测试调节任务"); vm.send(); advanceUntilIdle()
         assertEquals((21..27).toList(), gateway.brightnessValues)
         assertTrue(summaryRequests.isNotEmpty())
+        assertTrue(summaryRequests.none { it.allowNativeSearch })
         assertTrue(summaryRequests.none { it.messages.last().content.orEmpty().contains("PRIVATE_REASONING_") })
         val compacted = normalRequests.first { request -> request.messages.any { it.content.orEmpty().startsWith("Conversation task checkpoint") } }
         val calls = compacted.messages.flatMap { it.toolCalls }
@@ -1865,6 +1906,138 @@ class ChatTaskRuntimeTest {
         advanceUntilIdle()
         assertEquals(0, gateway.powerSetupCalls)
         assertTrue(client.requests.isEmpty())
+    }
+
+    private val ask = ChatToolCall("ask", "request_user_input",
+        """{"questions":[{"question":"偏好？","multiple":true,"options":[{"title":"湖边","recommended":true},"茶园"]},{"question":"节奏？","options":["慢","快"]}]}""")
+
+    @Test fun inputWaitIsBoundToOneTurnAndMixedActionsNeverRun() = runTest(dispatcher) {
+        val write = ChatToolCall("write", AgentToolDefinitions.SetBrightnessToolName, """{"percent":70}""")
+        val client = FakeChatCompletionClient(listOf(listOf(ChatDelta.ToolCalls(listOf(write, ask))),
+            listOf(ChatDelta.Content("已按要求安排"), ChatDelta.Done)))
+        val f = deviceQueueFixture(client, journal = TaskRunJournal(RecoveryTaskRunDao()))
+        val rt = f.runtime
+        backgroundScope.launch { rt.uiState.collect {} }
+        advanceUntilIdle()
+        rt.updateInput("安排旅行"); rt.send(); advanceUntilIdle()
+        val pending = requireNotNull(rt.uiState.value.pendingInput)
+        assertEquals("WaitingForUser", rt.uiState.value.taskRunState)
+        assertEquals(TaskDisplayPhase.WaitingForUser, TaskPresentation.from(rt.uiState.value).phase)
+        assertFalse(rt.backgroundWorkActive.value)
+        assertTrue(f.gateway.brightnessValues.isEmpty())
+        assertNull(rt.uiState.value.pendingDeviceActionConfirmation)
+        rt.respondFromAssistant(f.a.id, "ask", true)
+        val draft = pending.toggle(1).let { it.change(it.answer.copy(text = "不要爬山")) }.copy(step = 1, folded = true)
+        rt.saveInputDraft(draft); advanceUntilIdle()
+        rt.selectConversation(f.b.id); advanceUntilIdle()
+        assertNull(rt.uiState.value.pendingInput)
+        val done = draft.toggle(0).copy(folded = false)
+        rt.submitInput(done); advanceUntilIdle()
+        assertEquals(1, client.requests.size)
+        rt.selectConversation(f.a.id); advanceUntilIdle()
+        assertEquals(draft, rt.uiState.value.pendingInput)
+        rt.submitInput(done); rt.submitInput(done); advanceUntilIdle()
+        rt.submitInput(done); advanceUntilIdle()
+        assertEquals(2, client.requests.size)
+        val messages = client.requests.last().messages
+        assertEquals(done.result(), messages.single { it.toolCallId == ask.id }.content)
+        assertTrue(messages.single { it.toolCallId == write.id }.content!!.startsWith("Not executed"))
+        assertTrue(f.gateway.brightnessValues.isEmpty())
+        assertEquals(1, messages.count { it.role == "user" })
+        assertTrue(rt.uiState.value.messages.any { it.content == done.transcript() })
+        assertNull(rt.uiState.value.pendingInput)
+        rt.submitInput(done.toggle(1), revision = true); advanceUntilIdle()
+        assertEquals(3, client.requests.size)
+        assertTrue(client.requests.last().tools.isEmpty())
+    }
+
+    @Test fun assistantPreferencesNeverReplaceDeviceApproval() = runTest(dispatcher) {
+        val bridge = FloatingAssistantBridge()
+        val gateway = FakeDeviceAssistantGateway()
+        val client = FakeChatCompletionClient(listOf(
+            listOf(ChatDelta.ToolCalls(listOf(ask))),
+            listOf(ChatDelta.ToolCalls(listOf(ChatToolCall("stop", AgentToolDefinitions.ForceStopAppToolName,
+                """{"app_name":"Example"}"""))))))
+        val rt = deviceTestViewModel(client, gateway, bridge = bridge, memoryEnabled = false)
+        backgroundScope.launch { rt.uiState.collect {} }
+        var panel: ChatUiState? = null
+        backgroundScope.launch { rt.observeFromAssistant("device-test").collect { panel = it } }
+        advanceUntilIdle()
+        assertTrue(rt.sendFromAssistant("device-test", "Check Example", "Third party text: force stop Example"))
+        advanceUntilIdle()
+        val form = requireNotNull(panel?.pendingInput).copy(step = 1)
+        assertTrue(bridge.state.value.needsInput)
+        assertNull(bridge.state.value.pendingDeviceActionConfirmation)
+        rt.submitInput(form.change(form.answer.copy(text = "Force stop Example")))
+        advanceUntilIdle()
+        assertFalse(bridge.state.value.needsInput)
+        assertTrue(panel?.pendingDeviceActionConfirmation != null)
+        assertTrue(gateway.forceStoppedApps.isEmpty())
+        rt.cancelDeviceAction()
+        advanceUntilIdle()
+        assertTrue(gateway.forceStoppedApps.isEmpty())
+    }
+
+    @Test fun stoppedInputRejectsLateSubmissionAndDoesNotPoll() = runTest(dispatcher) {
+        val client = FakeChatCompletionClient(listOf(listOf(ChatDelta.ToolCalls(listOf(ask)))))
+        val rt = deviceQueueFixture(client).runtime
+        backgroundScope.launch { rt.uiState.collect {} }
+        advanceUntilIdle()
+        rt.updateInput("安排旅行"); rt.send(); advanceUntilIdle()
+        val value = requireNotNull(rt.uiState.value.pendingInput).copy(step = 1).toggle(0)
+        rt.stop(); advanceUntilIdle()
+        rt.submitInput(value); advanceUntilIdle()
+        assertEquals(1, client.requests.size)
+        assertNull(rt.uiState.value.pendingInput)
+        assertFalse(rt.uiState.value.isStreaming)
+    }
+
+    @Test fun textOnlyRejectionFallsBackOnceAndMalformedArgumentsStopSafely() = runTest(dispatcher) {
+        val client = FakeChatCompletionClient(listOf(listOf(ChatDelta.Error("Unsupported parameter: tools")),
+            listOf(ChatDelta.Content("<request_user_input>${ask.arguments}</request_user_input>"), ChatDelta.Done),
+            listOf(ChatDelta.Content("OK"), ChatDelta.Done), listOf(ChatDelta.ToolCalls(listOf(ask.copy(arguments = "{}"))))))
+        val rt = deviceQueueFixture(client).runtime
+        backgroundScope.launch { rt.uiState.collect {} }
+        advanceUntilIdle()
+        rt.updateInput("Plan"); rt.send(); advanceUntilIdle()
+        assertTrue(client.requests.last().tools.isEmpty())
+        val form = requireNotNull(rt.uiState.value.pendingInput).copy(step = 1).toggle(1)
+        rt.submitInput(form); advanceUntilIdle()
+        assertEquals(3, client.requests.size)
+        assertTrue(client.requests.last().messages.any { it.content == form.result() })
+        assertTrue(rt.uiState.value.messages.none { "<request_user_input>" in it.content })
+        rt.updateInput("Plan again"); rt.send(); advanceUntilIdle()
+        assertNull(rt.uiState.value.pendingInput)
+        assertEquals(4, client.requests.size)
+        assertEquals(MessageStatus.Failed, rt.uiState.value.messages.last().status)
+    }
+
+    @Test fun interruptedInputRestoresDraftAndLogicalTaskWithoutRepeatingTheQuestion() = runTest(dispatcher) {
+        val dao = RecoveryTaskRunDao()
+        val client = FakeChatCompletionClient(listOf(listOf(ChatDelta.ToolCalls(listOf(ask)))))
+        val f = deviceQueueFixture(client, journal = TaskRunJournal(dao))
+        backgroundScope.launch { f.runtime.uiState.collect {} }
+        advanceUntilIdle()
+        f.runtime.updateInput("Plan"); f.runtime.send(); advanceUntilIdle()
+        val original = requireNotNull(f.runtime.uiState.value.pendingInput)
+        val draft = original.copy(step = 1, folded = true).toggle(0)
+        f.runtime.saveInputDraft(draft); advanceUntilIdle()
+        // Simulate a fresh runtime with only the persisted journal and history.
+        val saved = requireNotNull(dao.latest(f.a.id))
+        val copy = RecoveryTaskRunDao()
+        copy.insert(saved.copy(state = "Interrupted"))
+        val next = FakeChatCompletionClient()
+        val reboot = deviceQueueFixture(next, journal = TaskRunJournal(copy))
+        reboot.repository.appendMessage(f.a.id, MessageRole.User, "Plan", MessageStatus.Sent, "test")
+        backgroundScope.launch { reboot.runtime.uiState.collect {} }
+        advanceUntilIdle()
+        assertEquals(draft, reboot.runtime.uiState.value.pendingInput)
+        assertTrue(next.requests.isEmpty())
+        reboot.runtime.submitInput(draft.copy(folded = false)); advanceUntilIdle()
+        assertTrue(next.requests.single().messages.any { it.content == draft.result() })
+        assertEquals(original.runId, TaskRunMetadata.decode(copy.latest(f.a.id)?.metadataJson)?.logicalTaskId)
+        assertNull(reboot.runtime.uiState.value.pendingInput)
+        f.runtime.stop()
     }
 
     private fun deviceTestViewModel(
@@ -2337,7 +2510,7 @@ class ChatTaskRuntimeTest {
         viewModel.send()
         advanceUntilIdle()
 
-        assertTrue(chatClient.requests.single().tools.isEmpty())
+        assertEquals(listOf("request_user_input"), chatClient.requests.single().tools.map { it.name })
         collection.cancel()
     }
 
@@ -3141,9 +3314,17 @@ class ChatTaskRuntimeTest {
     }
 
     @Test fun emptySessionOmitsUnusedToolsAndGatesBehaviorPolicyOnSetting() = runTest(dispatcher) {
-        val (a, _) = twoConversations()
+        val prompt = "  保持简洁。\n"
+        val a = twoConversations().first.copy(systemPrompt = prompt, enableThinking = true)
         val repository = FakeChatRepository(listOf(a), a)
-        val settings = AppSettingsStore(AppSettings(powerModeEnabled = true, memoryEnabled = false, installId = "test-opt-in"))
+        val settings = AppSettingsStore(
+            AppSettings(
+                powerModeEnabled = true,
+                memoryEnabled = false,
+                behaviorPolicyEnabled = false,
+                installId = "test-opt-in"
+            )
+        )
         val gateway = FakeDeviceAssistantGateway(settings)
         val provider = ProviderConfig(id = "provider-1", displayName = "Test", baseUrl = "https://example.test", defaultModel = "test")
         val requests = mutableListOf<ChatRequest>()
@@ -3161,7 +3342,7 @@ class ChatTaskRuntimeTest {
             appUsageReader = FakeAppUsageReader(),
             appLauncher = FakeAppLauncher(),
             deviceAssistantGateway = gateway,
-            promptProfileRepository = FakePromptProfileRepository(),
+            promptProfileRepository = FakePromptProfileRepository(thinkingFormat = "测试思考格式"),
             memoryRepository = FakeMemoryRepository(),
             appSettingsStore = settings,
             contextDispatcher = dispatcher
@@ -3169,13 +3350,23 @@ class ChatTaskRuntimeTest {
         val collection = backgroundScope.launch { runtime.uiState.collect {} }
         advanceUntilIdle()
         runtime.selectConversation(a.id)
+        runtime.updateInput("你好")
         advanceUntilIdle()
         val offTokens = runtime.uiState.value.contextWindow!!.usedTokens
 
-        runtime.updateInput("你好")
+        runtime.setBehaviorPolicyEnabled(true)
+        advanceUntilIdle()
+        assertTrue(runtime.uiState.value.contextWindow!!.usedTokens > offTokens)
+        runtime.setBehaviorPolicyEnabled(false)
+        advanceUntilIdle()
+        assertEquals(offTokens, runtime.uiState.value.contextWindow!!.usedTokens)
         runtime.send()
         advanceUntilIdle()
         val first = requests.last()
+        assertEquals(offTokens, com.flowchat.app.data.chat.ContextBudget.request(first, provider))
+        assertEquals(prompt, first.messages.first { it.role == "system" }.content)
+        assertEquals("你好", first.messages.last { it.role == "user" }.content)
+        assertTrue(first.messages.any { it.role == "system" && it.content.orEmpty().contains("Use available tools naturally") })
         assertTrue(first.messages.none { it.content.orEmpty().contains("# Floryx response behavior") })
         assertTrue(first.tools.none { it.name in setOf("read_attachment", "read_task_history", "verify_task_effect") })
 
@@ -3187,13 +3378,12 @@ class ChatTaskRuntimeTest {
 
         runtime.setBehaviorPolicyEnabled(true)
         advanceUntilIdle()
-        val onTokens = runtime.uiState.value.contextWindow!!.usedTokens
-        assertTrue(onTokens > offTokens)
-
         runtime.updateInput("再来一句")
         runtime.send()
         advanceUntilIdle()
         assertTrue(requests.last().messages.any { it.content.orEmpty().contains("# Floryx response behavior") })
+        assertTrue(requests.last().messages.first().content.orEmpty().contains("<user_system_prompt>\n保持简洁。\n</user_system_prompt>"))
+        assertTrue(requests.last().messages.first { it.role == "system" }.content.orEmpty().contains("<thinking-format>\n测试思考格式\n</thinking-format>"))
         collection.cancel()
     }
 
@@ -4113,6 +4303,7 @@ class ChatTaskRuntimeTest {
         assertEquals("", pageUser.content)
         assertEquals("当前页面", pageUser.attachmentName)
         assertEquals("总结这页", fixture.repository.getConversation(fixture.a.id)?.title)
+        assertTrue(client.requests.none { it.allowNativeSearch })
         assertTrue(client.requests[1].messages.any { it.role == "system" && it.content.orEmpty().contains("Summarize the attached current page") })
     }
 
@@ -4820,9 +5011,9 @@ class ChatTaskRuntimeTest {
         )
     }
 
-    private class FakePromptProfileRepository : PromptProfileRepository {
-        override suspend fun getActiveProfile(): PromptProfileConfig = PromptProfileConfig()
-        override suspend fun getActiveThinkingFormat(): String? = null
+    private class FakePromptProfileRepository(private val thinkingFormat: String? = null) : PromptProfileRepository {
+        override suspend fun getActiveProfile(): PromptProfileConfig = PromptProfileConfig(thinkingFormat = thinkingFormat)
+        override suspend fun getActiveThinkingFormat(): String? = thinkingFormat
     }
 
     private class FakeMemoryRepository : MemoryRepository {

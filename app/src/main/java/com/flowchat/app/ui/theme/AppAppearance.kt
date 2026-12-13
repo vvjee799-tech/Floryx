@@ -3,6 +3,7 @@ package com.flowchat.app.ui.theme
 import android.content.Context
 import android.app.UiModeManager
 import android.os.Build
+import com.flowchat.app.data.preferences.AppSettingsStore
 
 enum class AppAppearance(val storageValue: String) {
     System("system"),
@@ -11,10 +12,18 @@ enum class AppAppearance(val storageValue: String) {
 
     companion object {
         fun load(context: Context): AppAppearance {
-            val value = context.applicationContext
-                .getSharedPreferences(AppAppearancePrefsName, Context.MODE_PRIVATE)
-                .getString(AppAppearanceKey, Dark.storageValue)
-            return entries.firstOrNull { it.storageValue == value } ?: Dark
+            val appContext = context.applicationContext
+            val prefs = appContext.getSharedPreferences(AppAppearancePrefsName, Context.MODE_PRIVATE)
+            val stored = prefs.getString(AppAppearanceKey, null)
+            if (stored != null) {
+                return entries.firstOrNull { it.storageValue == stored } ?: Light
+            }
+            val controls = appContext.getSharedPreferences(AppSettingsStore.PreferencesName, Context.MODE_PRIVATE)
+            val isLegacyUpgrade = controls.getBoolean(AppSettingsStore.MigratedFromLegacyDefaultsKey, false) ||
+                (controls.all.isNotEmpty() && controls.getInt(AppSettingsStore.DefaultsSchemaVersionKey, 0) < AppSettingsStore.CurrentDefaultsSchemaVersion)
+            val resolved = if (isLegacyUpgrade) Dark else Light
+            prefs.edit().putString(AppAppearanceKey, resolved.storageValue).apply()
+            return resolved
         }
 
         fun save(context: Context, appearance: AppAppearance) {

@@ -3,6 +3,8 @@
 package com.flowchat.app.data.chat
 
 import com.flowchat.app.data.network.toWireBody
+import com.flowchat.app.data.network.ModelProtocol
+import com.flowchat.app.data.network.protocolFor
 import com.flowchat.app.domain.model.ChatRequest
 import com.flowchat.app.domain.model.ProviderConfig
 import com.flowchat.app.domain.model.ChatRequestMessage
@@ -59,12 +61,13 @@ object ContextBudget {
         }
 
     /** Bounded identity caches retain only each window's latest immutable message objects.
-     * DeepSeek's Chat Completions projection is additive, including tool-generated images.
+     * Both DeepSeek wire formats are additive, including tool-generated images.
      * Reuse unchanged history across stream fragments without serializing that history again.
      */
     class Estimator {
         private data class Key(val owner: String?, val provider: String, val model: String,
-            val thinking: Boolean, val effort: com.flowchat.app.domain.model.ThinkingEffort, val hasTools: Boolean)
+            val thinking: Boolean, val effort: com.flowchat.app.domain.model.ThinkingEffort, val hasTools: Boolean,
+            val protocol: ModelProtocol)
         private class Window {
             var request: ChatRequest? = null
             var total = 0
@@ -76,18 +79,19 @@ object ContextBudget {
         fun request(request: ChatRequest, provider: ProviderConfig?): Int {
             if (DeepSeekContextProfile.resolve(provider, request) == null) return ContextBudget.request(request, provider)
             val key = Key(request.usageConversationId, provider!!.baseUrl, request.model,
-                request.enableThinking, request.thinkingEffort, request.tools.isNotEmpty())
+                request.enableThinking, request.thinkingEffort, request.tools.isNotEmpty(), request.protocolFor(provider))
             val window = windows.getOrPut(key) { Window() }
             if (window.request === request) return window.total
             // The empty messages array's own cost is already in the envelope.
-            var total = BaseTokens + wireContent(request.copy(messages = emptyList()).toWireBody(provider, true, wireJson))
+            var total = BaseTokens + wireContent(request.copy(messages = emptyList()).toWireBody(provider, true, wireJson, key.protocol))
+            val input = if (key.protocol == ModelProtocol.Responses) "input" else "messages"
             val next = IdentityHashMap<ChatRequestMessage, Int>()
             request.messages.forEach { message ->
                 val cost = window.messages[message] ?: run {
                     val withoutPixels = if (message.images.isEmpty()) message else message.copy(
                         images = message.images.map { it.copy(base64 = "") })
-                    val wire = request.copy(messages = listOf(withoutPixels)).toWireBody(provider, true, wireJson)
-                    wireContent(wire.getValue("messages")) - 2 + message.images.size * ImageTokens
+                    val wire = request.copy(messages = listOf(withoutPixels)).toWireBody(provider, true, wireJson, key.protocol)
+                    wireContent(wire.getValue(input)) - 2 + message.images.size * ImageTokens
                 }
                 next[message] = cost
                 total += cost

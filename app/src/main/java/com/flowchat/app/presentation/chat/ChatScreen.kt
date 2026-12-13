@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -19,6 +20,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -58,7 +60,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.Surface
 import androidx.compose.material3.ButtonDefaults
@@ -197,6 +198,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -205,7 +207,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import com.flowchat.app.domain.provider.conversationModelNames
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -221,6 +222,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -278,7 +280,7 @@ private fun DrawerMenuIcon(
     Icon(Icons.Outlined.Menu, contentDescription = null, tint = color, modifier = modifier)
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     onOpenProviders: () -> Unit,
@@ -403,6 +405,7 @@ fun ChatScreen(
                     val compactDrawerHeight = maxHeight < 480.dp
                     ConversationHistory(
                         conversations = state.conversations,
+                        runningIds = state.runningConversationIds,
                         currentId = state.currentConversation?.id,
                         onSelect = { id -> viewModel.selectConversation(id); scope.launch { drawerState.close() } },
                         onRename = viewModel::renameConversation, onPin = viewModel::pinConversation,
@@ -628,44 +631,54 @@ fun ChatScreen(
                 }
             },
             bottomBar = {
-                MessageComposer(
-                    value = state.input,
-                    pendingAttachment = state.pendingAttachment,
-                    isAttachmentLoading = state.isAttachmentLoading,
-                    enabled = state.currentConversation != null,
-                    isStreaming = state.isStreaming,
-                    providers = state.providers,
-                    currentConversation = state.currentConversation,
-                    onValueChange = viewModel::updateInput,
-                    onSend = {
-                        val preferences = context.getSharedPreferences("task_notifications", Context.MODE_PRIVATE)
-                        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-                            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
-                                android.content.pm.PackageManager.PERMISSION_GRANTED && !preferences.getBoolean("requested", false)) {
-                            preferences.edit().putBoolean("requested", true).apply()
-                            taskNotificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                        } else viewModel.send()
-                    },
-                    onStop = viewModel::stop,
-                    onThinkingEnabledChange = viewModel::setThinkingEnabled,
-                    onThinkingEffortChange = viewModel::setThinkingEffort,
-                    executionPermissionMode = state.appSettings.executionPermissionMode,
-                    onExecutionPermissionModeChange = viewModel::setExecutionPermissionMode,
-                    contextWindow = state.contextWindow,
-                    onPickAttachment = {
-                        attachmentPicker.launch(AttachmentDocumentParser.PickerMimeTypes)
-                    },
-                    onClearAttachment = viewModel::clearAttachment,
-                    usageRecords = usageRecords.takeIf { state.appSettings.usageTrackingEnabled },
-                    balanceState = balanceState, onRefreshBalance = viewModel::refreshBalance,
-                    onSelectModel = viewModel::updateConversationModel,
-                    providerModelOptions = providerModelOptions,
-                    onOpenModelOptions = viewModel::loadModelOptions,
-                    navigationButton = if (drawerButtonInComposer) drawerButton else null,
-                    onCorrectCalendarTime = state.deviceTaskProgress?.takeIf { it.canCorrectCalendarTime }?.let { task ->
-                        { viewModel.correctCalendarTime(task.runId) }
+                val pending = state.pendingInput
+                if (pending != null) {
+                    key(pending.runId, pending.messageId) {
+                        ClarificationPanel(pending, false, viewModel.runtime::saveInputDraft,
+                            { viewModel.runtime.submitInput(it) }, { viewModel.stop() },
+                            if (drawerButtonInComposer) drawerButton else null)
                     }
-                )
+                } else {
+                    MessageComposer(
+                        awaitingFirstMessage = state.awaitingFirstMessage,
+                        value = state.input,
+                        pendingAttachment = state.pendingAttachment,
+                        isAttachmentLoading = state.isAttachmentLoading,
+                        enabled = state.currentConversation != null,
+                        isStreaming = state.isStreaming,
+                        providers = state.providers,
+                        currentConversation = state.currentConversation,
+                        onValueChange = viewModel::updateInput,
+                        onSend = {
+                            val preferences = context.getSharedPreferences("task_notifications", Context.MODE_PRIVATE)
+                            if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED && !preferences.getBoolean("requested", false)) {
+                                preferences.edit().putBoolean("requested", true).apply()
+                                taskNotificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                            } else viewModel.send()
+                        },
+                        onStop = viewModel::stop,
+                        onThinkingEnabledChange = viewModel::setThinkingEnabled,
+                        onThinkingEffortChange = viewModel::setThinkingEffort,
+                        executionPermissionMode = state.appSettings.executionPermissionMode,
+                        onExecutionPermissionModeChange = viewModel::setExecutionPermissionMode,
+                        contextWindow = state.contextWindow,
+                        onPickAttachment = {
+                            attachmentPicker.launch(AttachmentDocumentParser.PickerMimeTypes)
+                        },
+                        onClearAttachment = viewModel::clearAttachment,
+                        usageRecords = usageRecords.takeIf { state.appSettings.usageTrackingEnabled },
+                        balanceState = balanceState, onRefreshBalance = viewModel::refreshBalance,
+                        onSelectModel = viewModel::updateConversationModel,
+                        providerModelOptions = providerModelOptions,
+                        onOpenModelOptions = viewModel::loadModelOptions,
+                        navigationButton = if (drawerButtonInComposer) drawerButton else null,
+                        onCorrectCalendarTime = state.deviceTaskProgress?.takeIf { it.canCorrectCalendarTime }?.let { task ->
+                            { viewModel.correctCalendarTime(task.runId) }
+                        }
+                    )
+                }
             }
         ) { padding ->
             Column(
@@ -941,6 +954,7 @@ internal fun AppSettingsScreen(
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
     var showDeviceAssistantScreen by rememberSaveable { mutableStateOf(false) }
     var showMemoryDialog by rememberSaveable { mutableStateOf(false) }
+    var showFeedbackDialog by rememberSaveable { mutableStateOf(false) }
     var editingName by rememberSaveable { mutableStateOf(false) }
     var avatarLoading by remember { mutableStateOf(false) }
     var avatarFailed by remember { mutableStateOf(false) }
@@ -1025,17 +1039,18 @@ internal fun AppSettingsScreen(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             FlowToggleRow(stringResource(R.string.floating_ball_title), null, appSettings.floatingBallEnabled,
-                onFloatingBallChange, Modifier.testTag("floating_ball"))
+                onFloatingBallChange, Modifier.testTag("floating_ball"), squareMetallic = true)
             FlowToggleRow(stringResource(R.string.photo_answer_title), null, appSettings.photoAnswerEnabled,
-                onPhotoAnswerChange, Modifier.testTag("photo_answer_enabled"))
+                onPhotoAnswerChange, Modifier.testTag("photo_answer_enabled"), squareMetallic = true)
             FlowToggleRow(stringResource(R.string.usage_enable), null, appSettings.usageTrackingEnabled,
-                onUsageTrackingChange, Modifier.testTag("usage_tracking"))
+                onUsageTrackingChange, Modifier.testTag("usage_tracking"), squareMetallic = true)
             FlowToggleRow(
                 stringResource(R.string.behavior_policy_title),
                 null,
                 !appSettings.behaviorPolicyEnabled,
                 { onBehaviorPolicyChange(!it) },
-                Modifier.testTag("behavior_policy")
+                Modifier.testTag("behavior_policy"),
+                squareMetallic = true
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             SettingsGroup(title = stringResource(R.string.settings_preferences)) {
@@ -1051,6 +1066,11 @@ internal fun AppSettingsScreen(
                     ),
                     modifier = Modifier.testTag("settings_about")
                 )
+                SettingsRow(
+                    title = stringResource(R.string.settings_feedback),
+                    onClick = { showFeedbackDialog = true },
+                    modifier = Modifier.testTag("settings_feedback")
+                )
             }
             Spacer(Modifier.height(18.dp))
         }
@@ -1058,6 +1078,10 @@ internal fun AppSettingsScreen(
     if (editingName) NameEditorDialog(
         title = stringResource(R.string.profile_name), initialName = userName,
         onDismiss = { editingName = false }, onSave = { onProfileNameChange(it); editingName = false }
+    )
+    if (showFeedbackDialog) SettingsFeedbackDialog(
+        onDismiss = { showFeedbackDialog = false },
+        openEmail = { launchFeedbackEmail(context, it) }
     )
 }
 
@@ -1841,92 +1865,38 @@ private fun AttachmentMessagePreview(name: String) {
 
 @Composable
 internal fun ToolCallBubble(message: Message) {
-    var commandExpanded by remember(message.id) { mutableStateOf(false) }
-    val lines = remember(message.content) { message.content.lines() }
-    val toolName = lines.firstOrNull()?.takeIf { it.isNotBlank() }.orEmpty()
-    val action = localizedToolAction(toolName)
-    val detail = lines.drop(1).joinToString(separator = "\n").takeIf { it.isNotBlank() }
-    val interactionSource = remember { MutableInteractionSource() }
-    val expandLabel = stringResource(if (commandExpanded) R.string.thinking_collapse else R.string.thinking_expand)
-    val titleRes = when (message.status) {
+    // Legacy tool messages and structured replies use exactly the same action row.
+    message.resolvedBlocks().filterIsInstance<MessageBlock.ToolStep>().forEach { block ->
+        key(block.id) { ToolStepBlockRow(block) }
+    }
+}
+
+@Composable
+private fun toolStepTitle(step: MessageBlock.ToolStep, live: Boolean): String {
+    if (!live && step.status == ToolStepStatus.Running) {
+        return stringResource(R.string.timeline_unconfirmed, localizedToolAction(step.toolName))
+    }
+    if (step.summary.isNotBlank()) return step.summary
+    val titleRes = when (step.status.toMessageStatus()) {
         MessageStatus.Streaming -> R.string.tool_action_running
         MessageStatus.Complete -> R.string.tool_action_complete
         MessageStatus.Cancelled -> R.string.tool_action_cancelled
         MessageStatus.Failed -> R.string.tool_action_failed
         else -> R.string.tool_action_complete
     }
-    val accentColor = when (message.status) {
+    return stringResource(titleRes, localizedToolAction(step.toolName))
+}
+
+@Composable
+private fun ToolStepIcon(step: MessageBlock.ToolStep, live: Boolean) {
+    val status = step.status.toMessageStatus()
+    val accentColor = when (status) {
         MessageStatus.Streaming -> MaterialTheme.colorScheme.primary
         MessageStatus.Complete -> MaterialTheme.colorScheme.tertiary
-        MessageStatus.Cancelled -> MaterialTheme.colorScheme.onSurfaceVariant
         MessageStatus.Failed -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-
-    Column(Modifier.widthIn(max = 560.dp)) {
-        val toggleDetails = if (detail != null) {
-            Modifier.clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClickLabel = expandLabel,
-                onClick = { commandExpanded = !commandExpanded }
-            )
-        } else {
-            Modifier
-        }
-        val toolChevronRotation by animateFloatAsState(
-            targetValue = if (commandExpanded) 180f else 0f,
-            animationSpec = tween(220, easing = FastOutSlowInEasing),
-            label = "toolChevron"
-        )
-        Row(
-            modifier = Modifier.heightIn(min = FlowLayout.TouchTarget).then(toggleDetails).padding(vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            BloomToolStatusIndicator(status = message.status, accentColor = accentColor)
-            Text(
-                text = stringResource(titleRes, action),
-                modifier = Modifier.weight(1f, fill = false),
-                style = MaterialTheme.typography.labelLarge,
-                color = if (message.status == MessageStatus.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (detail != null) {
-                Icon(
-                    Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp).pressFade(interactionSource)
-                        .rotate(toolChevronRotation),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        if (message.status == MessageStatus.Streaming && toolName == "run_command") {
-            Regex("elapsed=(\\d+)s").find(detail.orEmpty())?.groupValues?.get(1)?.toLongOrNull()?.let { seconds ->
-                Text(
-                    stringResource(R.string.tool_running_elapsed, seconds),
-                    modifier = Modifier.padding(start = 16.dp, bottom = 3.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        if (detail != null) {
-            AnimatedVisibility(
-                visible = commandExpanded,
-                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130))
-            ) {
-                Text(
-                    text = localizedDeviceToolDetail(detail),
-                    modifier = Modifier.padding(start = 24.dp, bottom = 9.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
+    BloomToolStatusIndicator(step.toolName, status, accentColor, live = live)
 }
 
 @Composable
@@ -2042,7 +2012,8 @@ internal fun formatThinkingDuration(durationMillis: Long): String {
 internal fun AssistantTimelineBubble(
     entry: DisplayChatMessage,
     assistantAvatarPath: String?,
-    showAvatars: Boolean
+    showAvatars: Boolean,
+    animateTail: Boolean = entry.isTurnStreaming
 ) {
     val message = entry.message
     val clipboardManager = LocalClipboardManager.current
@@ -2083,17 +2054,33 @@ internal fun AssistantTimelineBubble(
                     key(segment.stableId) {
                         when (segment) {
                             is TimelineSegment.ActivityGroup -> {
-                                ActivityGroupRow(
-                                    group = segment,
-                                    messageStopped = message.status == MessageStatus.Stopped,
-                                    maxWidth = assistantMaxWidth
-                                )
+                                // Let new lines in a live thought grow immediately. Only smooth the
+                                // handoff to a group, which can replace the entire thought at once.
+                                val resize = if (segment.blocks.size > 1) tween<IntSize>(165) else snap()
+                                Box(Modifier.animateContentSize(resize)) {
+                                    ActivityGroupRow(
+                                        group = segment,
+                                        messageStopped = message.status == MessageStatus.Stopped || message.status == MessageStatus.Cancelled,
+                                        live = entry.isTurnStreaming && index == segments.lastIndex,
+                                        maxWidth = assistantMaxWidth
+                                    )
+                                }
                             }
                             is TimelineSegment.TextBlock -> {
                                 val block = segment.block
-                                if (block.phase == ReplyPhase.Commentary) {
+                                val reveal = rememberStreamReveal(block.text,
+                                    animateTail && index == segments.lastIndex && !block.id.startsWith("preferences:"))
+                                if (block.id.startsWith("preferences:")) {
+                                    // Render the user's words literally. They must never be interpreted as Markdown links.
+                                    Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                                        Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                                            Text(block.text, Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                                        }
+                                    }
+                                } else if (block.phase == ReplyPhase.Commentary) {
                                     Column(Modifier.padding(vertical = if (isCompactHeight) 4.dp else 6.dp)) {
-                                        MarkdownContent(block.text)
+                                        MarkdownContent(block.text, reveal = reveal)
                                     }
                                 } else {
                                     val isLastAnswer = index == lastAnswerIndex
@@ -2120,11 +2107,14 @@ internal fun AssistantTimelineBubble(
                                             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
                                         ) {
                                             Column(Modifier.padding(vertical = if (isCompactHeight) 4.dp else 10.dp)) {
-                                                MarkdownContent(block.text)
+                                                MarkdownContent(block.text, reveal = reveal)
                                             }
                                         }
                                     }
-                                    val showActions = isLastAnswer && !entry.isTurnStreaming && copyText.isNotBlank()
+                                    val finished by remember(reveal, block.text.length) {
+                                        derivedStateOf { reveal == null || reveal.end >= block.text.length }
+                                    }
+                                    val showActions = isLastAnswer && !entry.isTurnStreaming && finished && copyText.isNotBlank()
                                     if (showActions && isCompactHeight) {
                                         Row(verticalAlignment = Alignment.Top) {
                                             Box(Modifier.weight(1f, fill = false)) { answerCard() }
@@ -2150,7 +2140,11 @@ internal fun AssistantTimelineBubble(
                         }
                     }
                 }
-                if (showInterRoundWaiting) {
+                AnimatedVisibility(
+                    visible = showInterRoundWaiting,
+                    enter = expandVertically(tween(140, delayMillis = 120)) + fadeIn(tween(140, delayMillis = 120)),
+                    exit = shrinkVertically(tween(110)) + fadeOut(tween(90))
+                ) {
                     StreamingJumpingDots(Modifier.padding(top = 4.dp))
                 }
             }
@@ -2271,108 +2265,47 @@ private fun AssistantMessageActionBar(
 internal fun ThinkingBlockRow(
     block: MessageBlock.Thinking,
     stopped: Boolean,
-    maxWidth: Dp
+    maxWidth: Dp,
+    position: TimelinePosition? = null
 ) {
-    var userToggled by remember(block.id) { mutableStateOf<Boolean?>(null) }
-    val expanded = userToggled ?: !block.isClosed
+    val live = !block.isClosed && !stopped
+    var userToggled by rememberSaveable(block.id) { mutableStateOf<Boolean?>(null) }
+    val expanded = userToggled ?: live
     val title = when {
         stopped -> stringResource(R.string.thinking_stopped)
-        !block.isClosed -> stringResource(R.string.thinking_in_progress)
+        live -> stringResource(R.string.thinking_in_progress)
+        position != null -> stringResource(R.string.timeline_thought)
         else -> stringResource(R.string.thinking_done_precise, formatThinkingDuration(block.durationMillis))
     }
-    val interactionSource = remember { MutableInteractionSource() }
-    val expandLabel = stringResource(if (expanded) R.string.thinking_collapse else R.string.thinking_expand)
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
-        label = "thinkingBlockChevron"
-    )
-    val quoteRuleColor = MaterialTheme.colorScheme.outlineVariant
-    Column(Modifier.widthIn(min = 160.dp, max = maxWidth)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    role = Role.Button,
-                    onClickLabel = expandLabel,
-                    onClick = { userToggled = !expanded }
-                )
-                .padding(vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+    Box(Modifier.widthIn(max = maxWidth)) {
+        TimelineRow(
+            title = title,
+            icon = {
+                if (live) BloomSpinnerFlower(size = 20.dp)
+                else BloomSettledMark(stopped = stopped)
+            },
+            position = position,
+            meta = if (position != null && !live && !stopped && block.durationMillis > 0L) {
+                formatThinkingDuration(block.durationMillis)
+            } else null,
+            expanded = expanded,
+            onToggle = { userToggled = !expanded }
         ) {
-            if (!block.isClosed) {
-                BloomSpinnerFlower(size = 17.dp)
-            } else {
-                BloomSettledMark(size = 16.dp, stopped = stopped)
-            }
-            Text(
-                text = title,
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Icon(
-                Icons.Default.KeyboardArrowDown,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp).pressFade(interactionSource).rotate(chevronRotation),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-            exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
-        ) {
-            if (!block.isClosed) {
+            // During AnimatedVisibility's exit keep the capped viewport. Switching immediately
+            // to full selectable text would briefly expand a long thought before it collapses.
+            val openedLive = remember(block.id) { live }
+            if (live || (openedLive && !expanded)) {
                 val scrollState = rememberScrollState()
-                LaunchedEffect(block.text.length) {
-                    scrollState.scrollTo(scrollState.maxValue)
-                }
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 160.dp)
-                        .verticalScroll(scrollState)
-                        .padding(top = 2.dp, bottom = 8.dp)
-                        .drawBehind {
-                            drawLine(
-                                color = quoteRuleColor,
-                                start = Offset(0f, 2.dp.toPx()),
-                                end = Offset(0f, size.height - 2.dp.toPx()),
-                                strokeWidth = 1.5.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-                        }
-                        .padding(start = 12.dp)
-                ) {
-                    Text(
-                        text = block.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                val reveal = rememberStreamReveal(block.text, true)
+                LaunchedEffect(scrollState) { scrollState.followThinkingBottom() }
+                val text = remember(block.text) { AnnotatedString(block.text) }
+                Text(revealedText(text, reveal, 0, MaterialTheme.colorScheme.onSurfaceVariant),
+                    modifier = Modifier.heightIn(max = 160.dp).verticalScroll(scrollState),
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 SelectionContainer {
-                    Text(
-                        text = block.text,
-                        modifier = Modifier
-                            .padding(top = 2.dp, bottom = 8.dp)
-                            .drawBehind {
-                                drawLine(
-                                    color = quoteRuleColor,
-                                    start = Offset(0f, 2.dp.toPx()),
-                                    end = Offset(0f, size.height - 2.dp.toPx()),
-                                    strokeWidth = 1.5.dp.toPx(),
-                                    cap = StrokeCap.Round
-                                )
-                            }
-                            .padding(start = 12.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Text(block.text, style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -2380,338 +2313,109 @@ internal fun ThinkingBlockRow(
 }
 
 @Composable
-internal fun ToolStepBlockRow(block: MessageBlock.ToolStep) {
-    var detailExpanded by remember(block.id) { mutableStateOf(false) }
-    val status = block.status.toMessageStatus()
-    val fallbackTitleRes = when (block.status) {
-        ToolStepStatus.Running -> R.string.tool_action_running
-        ToolStepStatus.Success -> R.string.tool_action_complete
-        ToolStepStatus.Cancelled -> R.string.tool_action_cancelled
-        ToolStepStatus.Failed -> R.string.tool_action_failed
+private fun stepTitleColor(status: ToolStepStatus) = when (status) {
+    ToolStepStatus.Failed -> MaterialTheme.colorScheme.error
+    ToolStepStatus.Running -> MaterialTheme.colorScheme.onSurface
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+@Composable
+private fun ToolStepDetail(detail: String) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+    ) {
+        SelectionContainer {
+            Text(localizedDeviceToolDetail(detail), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodySmall)
+        }
     }
-    val labelText = block.summary.ifBlank {
-        stringResource(fallbackTitleRes, localizedToolAction(block.toolName))
-    }
+}
+
+@Composable
+internal fun ToolStepBlockRow(
+    block: MessageBlock.ToolStep,
+    position: TimelinePosition? = null,
+    live: Boolean = true
+) {
+    var expanded by rememberSaveable(block.id) { mutableStateOf(false) }
     val detail = block.detail?.takeIf { it.isNotBlank() }
-    val interactionSource = remember { MutableInteractionSource() }
-    val expandLabel = stringResource(if (detailExpanded) R.string.thinking_collapse else R.string.thinking_expand)
-    val accentColor = when (block.status) {
-        ToolStepStatus.Running -> MaterialTheme.colorScheme.primary
-        ToolStepStatus.Success -> MaterialTheme.colorScheme.tertiary
-        ToolStepStatus.Cancelled -> MaterialTheme.colorScheme.onSurfaceVariant
-        ToolStepStatus.Failed -> MaterialTheme.colorScheme.error
-    }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (detailExpanded) 180f else 0f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
-        label = "toolStepChevron"
+    val unconfirmed = !live && block.status == ToolStepStatus.Running
+    TimelineRow(
+        title = toolStepTitle(block, live),
+        icon = { ToolStepIcon(block, live) },
+        titleColor = if (unconfirmed) MaterialTheme.colorScheme.onSurfaceVariant else stepTitleColor(block.status),
+        prominent = live && block.status == ToolStepStatus.Running,
+        position = position,
+        expanded = expanded,
+        onToggle = if (detail != null) { { expanded = !expanded } } else null,
+        details = if (detail != null) { { ToolStepDetail(detail) } } else null
     )
-    Column(Modifier.widthIn(max = 560.dp)) {
-        val toggleDetails = if (detail != null) {
-            Modifier.clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClickLabel = expandLabel,
-                onClick = { detailExpanded = !detailExpanded }
-            )
-        } else {
-            Modifier
-        }
-        Row(
-            modifier = Modifier.heightIn(min = 40.dp).then(toggleDetails).padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            BloomToolStatusIndicator(status = status, accentColor = accentColor)
-            Text(
-                text = labelText,
-                modifier = Modifier.weight(1f, fill = false),
-                style = MaterialTheme.typography.labelLarge,
-                color = if (block.status == ToolStepStatus.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (detail != null) {
-                Icon(
-                    Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp).pressFade(interactionSource).rotate(chevronRotation),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        if (block.status == ToolStepStatus.Running && block.toolName == TerminalToolDefinitions.Run) {
-            Regex("elapsed=(\\d+)s").find(detail.orEmpty())?.groupValues?.get(1)?.toLongOrNull()?.let { seconds ->
-                Text(
-                    stringResource(R.string.tool_running_elapsed, seconds),
-                    modifier = Modifier.padding(start = 24.dp, bottom = 3.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        if (detail != null) {
-            AnimatedVisibility(
-                visible = detailExpanded,
-                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130))
-            ) {
-                Text(
-                    text = localizedDeviceToolDetail(detail),
-                    modifier = Modifier.padding(start = 24.dp, bottom = 8.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
 }
 
 @Composable
 internal fun ActivityGroupRow(
     group: TimelineSegment.ActivityGroup,
     messageStopped: Boolean,
+    live: Boolean,
     maxWidth: Dp
 ) {
-    val toolSteps = group.toolSteps
-    val quoteRuleColor = MaterialTheme.colorScheme.outlineVariant
-    if (toolSteps.isEmpty()) {
-        val thinkingBlocks = group.thinkingBlocks
-        if (thinkingBlocks.size == 1) {
-            val single = thinkingBlocks.single()
-            ThinkingBlockRow(
-                block = single,
-                stopped = messageStopped && !single.isClosed,
-                maxWidth = maxWidth
-            )
-            return
-        }
-        var expanded by remember(group.stableId) { mutableStateOf(false) }
-        val activeThinking = group.activeThinking
-        val stopped = messageStopped && activeThinking != null
-        val totalMillis = thinkingBlocks.sumOf { it.durationMillis.coerceAtLeast(0L) }
-        val title = when {
-            stopped -> stringResource(R.string.thinking_stopped)
-            activeThinking != null -> stringResource(R.string.thinking_in_progress)
-            else -> stringResource(R.string.thinking_done_precise, formatThinkingDuration(totalMillis))
-        }
-        val interactionSource = remember { MutableInteractionSource() }
-        val expandLabel = stringResource(if (expanded) R.string.thinking_collapse else R.string.thinking_expand)
-        val chevronRotation by animateFloatAsState(
-            targetValue = if (expanded) 180f else 0f,
-            animationSpec = tween(220, easing = FastOutSlowInEasing),
-            label = "thinkingGroupChevron"
-        )
-        Column(Modifier.widthIn(min = 160.dp, max = maxWidth)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 34.dp)
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        role = Role.Button,
-                        onClickLabel = expandLabel,
-                        onClick = { expanded = !expanded }
-                    )
-                    .padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (activeThinking != null && !messageStopped) {
-                    BloomSpinnerFlower(size = 16.dp)
-                } else {
-                    BloomSettledMark(size = 16.dp, stopped = stopped)
-                }
-                Text(
-                    text = title,
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Icon(
-                    Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp).pressFade(interactionSource).rotate(chevronRotation),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically(tween(240, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .padding(top = 2.dp, bottom = 6.dp)
-                        .drawBehind {
-                            drawLine(
-                                color = quoteRuleColor,
-                                start = Offset(0f, 2.dp.toPx()),
-                                end = Offset(0f, size.height - 2.dp.toPx()),
-                                strokeWidth = 1.5.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-                        }
-                        .padding(start = 12.dp)
-                ) {
-                    group.blocks.forEach { block ->
-                        key(block.id) {
-                            if (block is MessageBlock.Thinking) {
-                                ThinkingBlockRow(
-                                    block = block,
-                                    stopped = messageStopped && !block.isClosed,
-                                    maxWidth = maxWidth
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    val single = group.blocks.singleOrNull()
+    if (single is MessageBlock.Thinking) {
+        ThinkingBlockRow(single, stopped = messageStopped && !single.isClosed, maxWidth = maxWidth)
+        return
+    }
+    if (single is MessageBlock.ToolStep) {
+        ToolStepBlockRow(single, live = live && !messageStopped)
         return
     }
 
-    var expanded by remember(group.stableId) { mutableStateOf(false) }
-    val activeTool = group.activeToolStep
-    val activeThinking = group.activeThinking
-    val headlineTool = activeTool ?: group.lastToolStep!!
-    val showingLiveThinking = activeTool == null && activeThinking != null && !messageStopped
-    val fallbackTitleRes = when (headlineTool.status) {
-        ToolStepStatus.Running -> R.string.tool_action_running
-        ToolStepStatus.Success -> R.string.tool_action_complete
-        ToolStepStatus.Cancelled -> R.string.tool_action_cancelled
-        ToolStepStatus.Failed -> R.string.tool_action_failed
+    var expanded by rememberSaveable(group.stableId) { mutableStateOf(false) }
+    val steps = group.toolSteps
+    val active = group.activeToolStep?.takeIf { live && !messageStopped }
+    val headline = active ?: steps.lastOrNull()
+    val thinking = active == null && group.activeThinking != null
+    val stopped = thinking && messageStopped
+    val title = when {
+        expanded && steps.isNotEmpty() -> stringResource(R.string.reply_activity)
+        stopped -> stringResource(R.string.thinking_stopped)
+        thinking -> stringResource(R.string.thinking_in_progress)
+        headline != null -> toolStepTitle(headline, active != null)
+        else -> stringResource(R.string.thinking_done_precise,
+            formatThinkingDuration(group.thinkingBlocks.sumOf { it.durationMillis.coerceAtLeast(0L) }))
     }
-    val headlineText = if (showingLiveThinking) {
-        stringResource(R.string.thinking_in_progress)
-    } else {
-        headlineTool.summary.ifBlank {
-            stringResource(fallbackTitleRes, localizedToolAction(headlineTool.toolName))
-        }
-    }
-    val accentColor = when (headlineTool.status) {
-        ToolStepStatus.Running -> MaterialTheme.colorScheme.primary
-        ToolStepStatus.Success -> MaterialTheme.colorScheme.tertiary
-        ToolStepStatus.Cancelled -> MaterialTheme.colorScheme.onSurfaceVariant
-        ToolStepStatus.Failed -> MaterialTheme.colorScheme.error
-    }
-    val singleDetail = headlineTool.detail?.takeIf { it.isNotBlank() }
-    val canExpand = group.blocks.size > 1 || singleDetail != null
-    val interactionSource = remember { MutableInteractionSource() }
-    val expandLabel = stringResource(if (expanded) R.string.thinking_collapse else R.string.thinking_expand)
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(220, easing = FastOutSlowInEasing),
-        label = "activityGroupChevron"
-    )
-    Column(Modifier.widthIn(max = maxWidth)) {
-        val toggleDetails = if (canExpand) {
-            Modifier.clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClickLabel = expandLabel,
-                onClick = { expanded = !expanded }
-            )
-        } else {
-            Modifier
-        }
-        Row(
-            modifier = Modifier.heightIn(min = 34.dp).then(toggleDetails).padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.widthIn(max = maxWidth)) {
+        TimelineRow(
+            title = title,
+            icon = {
+                when {
+                    expanded && steps.isNotEmpty() -> Icon(Icons.AutoMirrored.Outlined.FormatListBulleted,
+                        contentDescription = null, modifier = Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                    thinking && !stopped -> BloomSpinnerFlower(size = 20.dp)
+                    headline == null || stopped -> BloomSettledMark(stopped = stopped)
+                    else -> ToolStepIcon(headline, active != null)
+                }
+            },
+            titleColor = if (expanded || thinking || headline == null) colors.onSurface else stepTitleColor(headline.status),
+            prominent = expanded || active != null,
+            group = true,
+            expanded = expanded,
+            onToggle = { expanded = !expanded }
         ) {
-            if (showingLiveThinking) {
-                BloomSpinnerFlower(size = 16.dp)
-            } else {
-                BloomToolStatusIndicator(
-                    status = headlineTool.status.toMessageStatus(),
-                    accentColor = accentColor
-                )
-            }
-            Text(
-                text = headlineText,
-                modifier = Modifier.weight(1f, fill = false),
-                style = MaterialTheme.typography.labelLarge,
-                color = if (!showingLiveThinking && headlineTool.status == ToolStepStatus.Failed) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (canExpand) {
-                Icon(
-                    Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp).pressFade(interactionSource).rotate(chevronRotation),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        if (!expanded && activeTool?.toolName == TerminalToolDefinitions.Run) {
-            Regex("elapsed=(\\d+)s").find(activeTool.detail.orEmpty())?.groupValues?.get(1)?.toLongOrNull()?.let { seconds ->
-                Text(
-                    stringResource(R.string.tool_running_elapsed, seconds),
-                    modifier = Modifier.padding(start = 24.dp, bottom = 3.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        if (canExpand) {
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130))
-            ) {
-                if (group.blocks.size == 1 && singleDetail != null) {
-                    Surface(
-                        modifier = Modifier.padding(start = 24.dp, bottom = 8.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                    ) {
-                        SelectionContainer {
-                            Text(
-                                text = localizedDeviceToolDetail(singleDetail),
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+            Column {
+                group.blocks.forEachIndexed { index, block ->
+                    key(block.id) {
+                        val position = TimelinePosition(index > 0, index < group.blocks.lastIndex)
+                        when (block) {
+                            is MessageBlock.Thinking -> ThinkingBlockRow(
+                                block, stopped = messageStopped && !block.isClosed, maxWidth = maxWidth, position = position
                             )
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .padding(start = 8.dp, top = 2.dp, bottom = 6.dp)
-                            .drawBehind {
-                                drawLine(
-                                    color = quoteRuleColor,
-                                    start = Offset(0f, 2.dp.toPx()),
-                                    end = Offset(0f, size.height - 2.dp.toPx()),
-                                    strokeWidth = 1.5.dp.toPx(),
-                                    cap = StrokeCap.Round
-                                )
-                            }
-                            .padding(start = 12.dp)
-                    ) {
-                        group.blocks.forEach { block ->
-                            key(block.id) {
-                                when (block) {
-                                    is MessageBlock.Thinking -> {
-                                        ThinkingBlockRow(
-                                            block = block,
-                                            stopped = messageStopped && !block.isClosed,
-                                            maxWidth = maxWidth
-                                        )
-                                    }
-                                    is MessageBlock.ToolStep -> {
-                                        ToolStepBlockRow(block = block)
-                                    }
-                                    is MessageBlock.Text -> Unit
-                                }
-                            }
+                            is MessageBlock.ToolStep -> ToolStepBlockRow(
+                                block, position, live = block.id == active?.id
+                            )
+                            is MessageBlock.Text -> Unit
                         }
                     }
                 }
@@ -2748,8 +2452,12 @@ internal fun MessageComposer(
     onOpenModelOptions: () -> Unit = {},
     navigationButton: (@Composable () -> Unit)? = null,
     onCorrectCalendarTime: (() -> Unit)? = null,
-    imeVisibleOverride: Boolean? = null
+    imeVisibleOverride: Boolean? = null,
+    awaitingFirstMessage: Boolean = false
 ) {
+    val greeting = rememberSaveable(currentConversation?.id) {
+        listOf(R.string.greeting_chat, R.string.greeting_do, R.string.greeting_ideas).random()
+    }
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -2890,11 +2598,16 @@ internal fun MessageComposer(
                     ) {
                         if (value.isEmpty()) {
                             Text(
-                                text = stringResource(when {
-                                    !enabled -> R.string.create_conversation_to_chat
-                                    onCorrectCalendarTime != null -> R.string.calendar_time_correction_hint
-                                    else -> R.string.message_hint
-                                }),
+                                text = when {
+                                    !enabled -> stringResource(R.string.create_conversation_to_chat)
+                                    onCorrectCalendarTime != null -> stringResource(R.string.calendar_time_correction_hint)
+                                    awaitingFirstMessage -> stringResource(greeting)
+                                    else -> {
+                                        val name = currentConversation?.assistantName?.trim().orEmpty()
+                                        if (name.isEmpty()) stringResource(R.string.message_to_floryx)
+                                        else stringResource(R.string.message_to, name)
+                                    }
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -3252,7 +2965,7 @@ private fun ModelSwitchButton(
         !thinkingSupport.supported -> null
         !effectiveThinking -> stringResource(R.string.thinking_off)
         thinkingSupport.efforts.isEmpty() -> stringResource(R.string.thinking_on)
-        else -> thinkingEffortLabel(thinkingSupport.normalize(thinkingEffort))
+        else -> thinkingEffortLabel(thinkingEffort.sliderLevel())
     }
     val labelStyle = if (inline) MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp) else MaterialTheme.typography.labelMedium
     val interactionSource = remember { MutableInteractionSource() }
@@ -3422,13 +3135,7 @@ private fun ModelSwitchSheet(
                         modifier = Modifier.testTag("thinking-toggle")
                     )
                     if (effectiveThinking && thinkingSupport.efforts.isNotEmpty()) {
-                        val effortOptions = remember(thinkingSupport.efforts) { listOf(ThinkingEffort.Auto) + thinkingSupport.efforts }
-                        val selectedIndex = effortOptions.indexOf(thinkingSupport.normalize(thinkingEffort)).coerceAtLeast(0)
-                        FlowSegmentedChoice(
-                            labels = effortOptions.map { thinkingEffortLabel(it) },
-                            selected = selectedIndex,
-                            onSelect = { onThinkingEffortChange(effortOptions[it]) }
-                        )
+                        ThinkingSlider(thinkingEffort, enabled, onThinkingEffortChange)
                     }
                 }
             }

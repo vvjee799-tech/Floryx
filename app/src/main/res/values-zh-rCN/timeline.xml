@@ -1,0 +1,6 @@
+<resources>
+    <string name="timeline_expanded">已展开</string>
+    <string name="timeline_collapsed">已收起</string>
+    <string name="timeline_thought">已思考</string>
+    <string name="timeline_unconfirmed">结果未确认 · %1$s</string>
+</resources>

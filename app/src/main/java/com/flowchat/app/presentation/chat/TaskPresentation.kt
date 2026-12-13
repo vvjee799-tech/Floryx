@@ -58,6 +58,7 @@ data class TaskPresentation(
             val resourceIssue = ownResourceIssue || usingDevice &&
                 (state.otherExecutionDisplayCleanupPending || state.otherRootRequestCleanupPending)
             val phase = when {
+                state.pendingInput != null -> TaskDisplayPhase.WaitingForUser
                 state.isStreaming && (state.pendingDeviceActionConfirmation != null || state.usageAccessPermissionRequest != null) -> TaskDisplayPhase.WaitingForUser
                 state.isStreaming && state.deviceTaskProgress?.phase == DeviceTaskPhase.WaitingForDevice -> TaskDisplayPhase.WaitingForDevice
                 state.isStreaming && activeTool in setOf("run_command", "read_command_output") ->
@@ -71,6 +72,9 @@ data class TaskPresentation(
                 state.deviceTaskPaused || state.taskBudgetPaused -> TaskDisplayPhase.Paused
                 state.errorMessage != null || assistant?.status == MessageStatus.Failed ||
                     state.taskStopReason in setOf("model_failed", "execution_failed") -> TaskDisplayPhase.Failed
+                state.taskRunState == "Paused" -> TaskDisplayPhase.Paused
+                assistant?.status == MessageStatus.Complete &&
+                    (state.taskRunState == "Completed" || state.taskStopReason == "Completed") -> TaskDisplayPhase.Finished
                 state.interruptedTask || state.taskRunState == "Interrupted" ||
                     assistant?.status in setOf(MessageStatus.Stopped, MessageStatus.Cancelled) -> TaskDisplayPhase.Interrupted
                 assistant?.status == MessageStatus.Complete -> TaskDisplayPhase.Finished

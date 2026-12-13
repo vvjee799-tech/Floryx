@@ -102,7 +102,7 @@ internal object AccessibilityScreenReader {
                     checked = node.isChecked.takeIf { node.isCheckable },
                     selected = node.isSelected,
                     focused = node.isFocused,
-                    hint = node.hintText?.toString(),
+                    hint = node.hintText?.toString() ?: node.text?.toString()?.takeIf { node.isShowingHintText },
                     supportedActions = actions,
                     collection = collection,
                     collectionItem = item,

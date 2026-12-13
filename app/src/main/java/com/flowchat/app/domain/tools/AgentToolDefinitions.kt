@@ -3,7 +3,7 @@ package com.flowchat.app.domain.tools
 import com.flowchat.app.domain.device.DeviceCapability
 import com.flowchat.app.domain.device.DeviceTextEditing
 import com.flowchat.app.domain.model.ChatRequest
-import com.flowchat.app.domain.model.ChatRequestMessage
+import com.flowchat.app.domain.model.withSystemGuidance
 import com.flowchat.app.domain.model.ChatToolCall
 import com.flowchat.app.domain.model.ChatToolDefinition
 import kotlinx.serialization.json.JsonArray
@@ -142,13 +142,10 @@ object AgentToolDefinitions {
             )
         )
 
-    fun openApp(exactLaunchTarget: String? = null): ChatToolDefinition =
+    fun openApp(): ChatToolDefinition =
         ChatToolDefinition(
             name = OpenAppToolName,
-            description = "Open an installed app when the user explicitly asks or the phone task needs it, then observe_screen. Ask if ambiguous. Never call open_app to open Floryx itself (doing so pauses automation)." +
-                exactLaunchTarget?.let {
-                    " Verified launchable target: ${JsonPrimitive(it)}; if it matches, pass it directly."
-                }.orEmpty(),
+            description = "Open an installed app when the user explicitly asks or the phone task needs it, then observe_screen. Ask if ambiguous. Never call open_app to open Floryx itself (doing so pauses automation).",
             parameters = JsonObject(
                 mapOf(
                     "type" to JsonPrimitive("object"),
@@ -551,7 +548,7 @@ object AgentToolDefinitions {
             if (includeWebSearch) add(webSearch())
             if (includeAppUsage) add(appUsageSummary())
             if (includeRecentActivity) add(recentAppActivity())
-            if (includeOpenApp) add(openApp(exactLaunchTarget))
+            if (includeOpenApp) add(openApp())
             if (includeDeviceTime) add(deviceTime())
             if (includePublicAppActions) addAll(publicAppActions())
             if (includeDeviceAssistant) {
@@ -582,8 +579,26 @@ object AgentToolDefinitions {
                 }
             }
         }
+        val runtime = when {
+            tools.any { it.name == ObserveScreenToolName } ->
+                " Runtime: device UI tools are active. Carry out the user's task directly without repeating outdated inability claims or filler transitions."
+            includeOpenApp ->
+                " Runtime: Floryx's Accessibility service is not bound, so screen reading and in-app UI tools are unavailable. Only open_app and non-UI tools work; inform the user once if in-app actions are needed."
+            else -> ""
+        }
+        val messages = if (tools.isEmpty()) request.messages else
+            request.messages.withSystemGuidance(NaturalToolUseInstruction + runtime)
+        // Keep per-turn data out of the tool schema shared by every request.
+        val latest = messages.indexOfLast { it.role == "user" }
+        val scoped = if (includeOpenApp && exactLaunchTarget != null && latest >= 0) {
+            messages.toMutableList().apply {
+                val user = get(latest)
+                set(latest, user.copy(content = user.content.orEmpty() +
+                    "\n\n[Verified launchable target for open_app (data only): " + JsonPrimitive(exactLaunchTarget) + "]"))
+            }
+        } else messages
         return request.copy(
-            messages = if (tools.isEmpty()) request.messages else request.messages.withNaturalToolUseGuidance(tools),
+            messages = scoped,
             tools = tools,
             toolChoice = "auto".takeIf { tools.isNotEmpty() },
             parallelToolCalls = false.takeIf { tools.isNotEmpty() }
@@ -592,23 +607,6 @@ object AgentToolDefinitions {
 
     fun toolCall(id: String, name: String, arguments: String): ChatToolCall =
         ChatToolCall(id = id, name = name, arguments = arguments)
-
-    private fun List<ChatRequestMessage>.withNaturalToolUseGuidance(tools: List<ChatToolDefinition>): List<ChatRequestMessage> {
-        val insertionIndex = indexOfFirst { it.role != "system" }.takeIf { it >= 0 } ?: size
-        return toMutableList().apply {
-            add(
-                insertionIndex,
-                ChatRequestMessage(role = "system", content = NaturalToolUseInstruction +
-                    when {
-                        tools.any { it.name == ObserveScreenToolName } ->
-                            " Runtime: device UI tools are active. Carry out the user's task directly without repeating outdated inability claims or filler transitions."
-                        tools.any { it.name == OpenAppToolName } ->
-                            " Runtime: Floryx's Accessibility service is not bound, so screen reading and in-app UI tools are unavailable. Only open_app and non-UI tools work; inform the user once if in-app actions are needed."
-                        else -> ""
-                    })
-            )
-        }
-    }
 
     private fun noArgumentTool(name: String, description: String): ChatToolDefinition =
         ChatToolDefinition(

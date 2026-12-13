@@ -122,12 +122,7 @@
         </service>
         <service
             android:name=".presentation.overlay.FloatingAssistantService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-enabled floating assistant shown while an AI task runs across apps" />
-        </service>
+            android:exported="false" />
         <service android:name=".data.task.TaskExecutionService"
             android:exported="false" android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

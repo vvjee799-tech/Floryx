@@ -65,12 +65,14 @@ class ThinkingSettingsDiagnosticTest {
         } }
         compose.onNode(isToggleable()).assertIsOn().performClick().assertIsOff()
         compose.onNodeWithTag("thinking-options").performClick()
-        compose.onNodeWithText(context.getString(R.string.thinking_effort_auto)).assertIsNotEnabled()
+        compose.onNodeWithTag("thinking-slider").assertIsNotEnabled()
         dismissMenu()
         compose.onNode(isToggleable()).performClick().assertIsOn()
         compose.onNodeWithTag("thinking-options").performClick()
-        compose.onNodeWithText(context.getString(R.string.thinking_effort_medium)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.thinking_effort_medium)).performClick()
+        compose.runOnIdle { check(effort.value == ThinkingEffort.Medium) }
         compose.onNodeWithText(context.getString(R.string.thinking_effort_max)).performClick()
+        dismissMenu()
         compose.runOnIdle { check(effort.value == ThinkingEffort.Max); model.value = "gemini-2.5-pro"; enabled.value = false }
         compose.onNode(isToggleable()).assertIsOn().assertIsNotEnabled()
         compose.onNodeWithTag("thinking-options").performClick()

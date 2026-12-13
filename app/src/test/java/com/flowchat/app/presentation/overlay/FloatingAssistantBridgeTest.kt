@@ -100,6 +100,17 @@ class FloatingAssistantBridgeTest {
         assertEquals(null, result.activeToolName)
     }
 
+    @Test fun completedAnswerClearsStaleInterruptionButPreservesRealPauses() {
+        val state = ChatUiState(taskRunId = "run", taskRunState = "Completed", interruptedTask = true,
+            messages = listOf(Message(conversationId = "c", role = MessageRole.Assistant,
+                content = "Done", status = MessageStatus.Complete)))
+        assertEquals(FloatingTaskPhase.Finished, FloatingAssistantState.from(state).progress!!.phase)
+        for (paused in listOf(state.copy(taskRunState = "Paused"), state.copy(deviceTaskPaused = true),
+            state.copy(taskBudgetPaused = true))) {
+            assertEquals(FloatingTaskPhase.Paused, FloatingAssistantState.from(paused).progress!!.phase)
+        }
+    }
+
     @Test fun aRecoveredToolFailureDoesNotMarkTheFinalTurnAsFailed() {
         val messages = commandState().messages + listOf(
             Message(conversationId = "c", role = MessageRole.Tool, content = "expected error", status = MessageStatus.Failed),

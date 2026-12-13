@@ -3,7 +3,6 @@ package com.flowchat.app.device
 import android.app.NotificationManager
 import android.app.UiAutomation
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -30,7 +29,7 @@ import com.flowchat.app.diagnostics.TaskRuntimeDiagnosticsEntryPoint
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.model.ProviderConfig
-import com.flowchat.app.presentation.overlay.FloatingAssistantService
+import com.flowchat.app.presentation.overlay.FloatingAssistantBinding
 import com.flowchat.app.presentation.overlay.ScreenQuestionPhase
 import dagger.hilt.android.EntryPointAccessors
 import java.util.UUID
@@ -188,6 +187,7 @@ class ScreenQuestionDiagnosticTest {
             if (positions.contains("position_y")) put("position", positions.getInt("position_y", 0))
         }.toString())
         val model = TaskRuntimeDiagnosticTest.GatedModel(prefix = "1. 56", suffix = "\n2. 12")
+        val overlayBinding = FloatingAssistantBinding(context)
         var scenario: ActivityScenario<MainActivity>? = null
         try {
             entry.settings().apply {
@@ -200,7 +200,7 @@ class ScreenQuestionDiagnosticTest {
             withContext(Dispatchers.Main) {
                 runtime.selectConversation(owner); runtime.updateInput("KEEP_SCREEN_DRAFT")
                 runtime.attachTextFile("screen-draft.txt", "KEEP_SCREEN_ATTACHMENT")
-                context.startForegroundService(Intent(context, FloatingAssistantService::class.java))
+                check(overlayBinding.bind())
             }
             scenario = ActivityScenario.launch(MainActivity::class.java)
             await("drawer-opened") { clickAppText(context.getString(R.string.open_navigation_drawer)) }
@@ -311,6 +311,7 @@ class ScreenQuestionDiagnosticTest {
             assertEquals("KEEP_OTHER_EDITOR_DRAFT", runtime.uiState.value.input)
             assertEquals(0, bridge.displayCaptureCount.value)
         } finally {
+            overlayBinding.close()
             model.close()
             try {
                 withContext(Dispatchers.Main) {

@@ -155,7 +155,7 @@ class ScreenQuestionAccessibilityReconnectTest {
                 emit(ChatDelta.Done)
             }
         }
-        val settings = AppSettingsStore(AppSettings(powerModeEnabled = true, memoryEnabled = false))
+        val settings = AppSettingsStore(AppSettings(powerModeEnabled = true, memoryEnabled = false, photoAnswerEnabled = true))
         val bridge = FloatingAssistantBridge()
         val runtime = ChatTaskRuntime(
             chatRepository = chats,
@@ -252,7 +252,7 @@ class ScreenQuestionAccessibilityReconnectTest {
                 }
             }
         }
-        val settings = AppSettingsStore(AppSettings(powerModeEnabled = true, memoryEnabled = false))
+        val settings = AppSettingsStore(AppSettings(powerModeEnabled = true, memoryEnabled = false, photoAnswerEnabled = true))
         val bridge = FloatingAssistantBridge()
         val runtime = ChatTaskRuntime(
             chatRepository = chats,

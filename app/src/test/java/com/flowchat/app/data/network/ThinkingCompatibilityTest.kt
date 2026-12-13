@@ -113,6 +113,32 @@ class ThinkingCompatibilityTest {
         assertFalse(payload.containsKey("thinking"))
     }
 
+    @Test fun bailianMiniMaxM4KeepsTheExactIdAndFixedThinkingWithLocalTools() {
+        val id = "MiniMax/MiniMax-M4"
+        val tool = ChatToolDefinition("observe_screen", "Observe", buildJsonObject { put("type", "object") })
+        for (host in listOf("dashscope.aliyuncs.com", "demo.cn-beijing.maas.aliyuncs.com")) {
+            val p = provider(id, "https://$host/compatible-mode/v1")
+            val support = ThinkingSupport.resolve(p, id)
+            assertFalse(support.canDisable)
+            assertTrue(support.isEnabled(false))
+            for (effort in listOf(ThinkingEffort.Auto, ThinkingEffort.Low, ThinkingEffort.Medium,
+                ThinkingEffort.High, ThinkingEffort.XHigh, ThinkingEffort.Max)) {
+                val task = request(id, false, effort).copy(tools = listOf(tool), toolChoice = "auto",
+                    parallelToolCalls = false, allowNativeSearch = true)
+                val wire = task.toWireBody(p, true, json)
+                assertEquals(JsonPrimitive(id), wire["model"])
+                assertEquals(JsonPrimitive("adaptive"), wire.getValue("thinking").jsonObject["type"])
+                assertEquals(JsonPrimitive(true), wire["reasoning_split"])
+                assertEquals(if (effort == ThinkingEffort.Auto) null else JsonPrimitive(effort.wireValue), wire["reasoning_effort"])
+                assertEquals("observe_screen", wire.getValue("tools").jsonArray.single().jsonObject.getValue("function").jsonObject.getValue("name").jsonPrimitive.content)
+                assertTrue(listOf("enable_search", "enable_thinking", "temperature", "top_p", "tool_choice", "parallel_tool_calls").none { it in wire })
+            }
+        }
+        val gateway = body(id, url = "https://dashscope.aliyuncs.com.example.org/v1")
+        assertFalse(gateway.containsKey("thinking"))
+        assertTrue(gateway.containsKey("temperature"))
+    }
+
     @Test fun kimiAndGlmVersionSpecificEffortsAreNotInvented() {
         assertTrue(ThinkingSupport.resolve(null, "kimi-k2.5").efforts.isEmpty())
         assertTrue(ThinkingSupport.resolve(null, "glm-4.7").efforts.isEmpty())
@@ -122,6 +148,17 @@ class ThinkingCompatibilityTest {
         assertFalse(kimi.containsKey("top_p"))
         assertTrue(kimi.containsKey("max_completion_tokens"))
         assertEquals("max", kimi["reasoning_effort"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun fourSliderLevelsUseOnlyAvailableWireValues() {
+        val levels = listOf(ThinkingEffort.Low, ThinkingEffort.Medium, ThinkingEffort.High, ThinkingEffort.Max)
+        for ((model, expected) in mapOf(
+            "deepseek-v4-pro" to listOf("low", "low", "high", "max"),
+            "gpt-5.2" to listOf("low", "medium", "high", "xhigh"),
+            "gpt-5.1" to listOf("low", "medium", "high", "high")
+        )) {
+            assertEquals(model, expected, levels.map { body(model, effort = it)["reasoning_effort"]?.jsonPrimitive?.content })
+        }
     }
 
     @Test fun modelSwitchesAndNonReasoningModelsDropUnsupportedSettings() {

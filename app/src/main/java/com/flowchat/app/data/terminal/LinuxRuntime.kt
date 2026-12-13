@@ -76,10 +76,14 @@ class LinuxRuntime @Inject constructor(@ApplicationContext private val context: 
                 Files.deleteIfExists(talloc)
                 Files.createSymbolicLink(talloc, File(nativeDir, "libflowchat_talloc.so").toPath())
                 File(base, "tmp").mkdirs()
-                val toolsInstaller = File(rootfs, "usr/local/bin/flowchat-install-tools")
-                toolsInstaller.parentFile?.mkdirs()
-                toolsInstaller.writeBytes(context.assets.open("terminal/install-development-tools.sh").use { it.readBytes() })
-                Os.chmod(toolsInstaller.path, 0x1ed)
+                val installer = context.assets.open("terminal/install-development-tools.sh").use { it.readBytes() }
+                // Keep saved commands and older conversations executable after upgrading.
+                for (name in listOf("floryx-install-tools", "flowchat-install-tools")) {
+                    val executable = File(rootfs, "usr/local/bin/$name")
+                    executable.parentFile?.mkdirs()
+                    executable.writeBytes(installer)
+                    Os.chmod(executable.path, 0x1ed)
+                }
                 refreshDns()
                 refreshState()
             } catch (error: Exception) {

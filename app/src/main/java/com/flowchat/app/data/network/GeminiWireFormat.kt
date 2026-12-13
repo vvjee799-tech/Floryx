@@ -87,14 +87,21 @@ internal fun ChatRequest.toGeminiBody(provider: ProviderConfig, json: Json): Jso
             else if (geminiModelName(model).startsWith("gemini-4")) put("thinkingLevel", "medium")
         }
     }
-    if (tools.isNotEmpty()) {
-        putJsonArray("tools") { add(buildJsonObject { putJsonArray("functionDeclarations") {
-            tools.forEach { tool -> add(buildJsonObject {
-                put("name", tool.name); put("description", tool.description); put("parametersJsonSchema", tool.parameters)
-            }) }
-        } }) }
-        putJsonObject("toolConfig") { putJsonObject("functionCallingConfig") {
-            put("mode", when (toolChoice) { "none" -> "NONE"; "required" -> "ANY"; else -> "AUTO" })
-        } }
+    val search = nativeSearch(provider) == NativeSearch.Google
+    if (tools.isNotEmpty() || search) {
+        putJsonArray("tools") {
+            if (tools.isNotEmpty()) add(buildJsonObject { putJsonArray("functionDeclarations") {
+                tools.forEach { tool -> add(buildJsonObject {
+                    put("name", tool.name); put("description", tool.description); put("parametersJsonSchema", tool.parameters)
+                }) }
+            } })
+            if (search) add(buildJsonObject { putJsonObject("googleSearch") {} })
+        }
+        if (tools.isNotEmpty()) putJsonObject("toolConfig") {
+            if (search) put("includeServerSideToolInvocations", true)
+            putJsonObject("functionCallingConfig") {
+                put("mode", when (toolChoice) { "none" -> "NONE"; "required" -> "ANY"; else -> "AUTO" })
+            }
+        }
     }
 }

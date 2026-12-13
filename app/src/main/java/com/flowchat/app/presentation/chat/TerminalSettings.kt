@@ -75,17 +75,20 @@ internal fun TerminalSettingsScreen(
                             val statusText = when {
                                 !state.linux.supported -> stringResource(R.string.terminal_unsupported)
                                 state.linux.preparing -> stringResource(R.string.terminal_preparing)
-                                state.linux.ready -> stringResource(if (state.linux.developerToolsReady) R.string.terminal_tools_ready else R.string.terminal_linux)
+                                state.linux.ready && state.linux.developerToolsReady -> stringResource(R.string.terminal_tools_ready)
+                                state.linux.ready -> null
                                 else -> state.linux.error ?: stringResource(R.string.terminal_not_ready)
                             }
                             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                Text(statusText, style = MaterialTheme.typography.bodyLarge,
-                                    color = if (state.linux.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f))
+                                statusText?.let { text ->
+                                    Text(text, style = MaterialTheme.typography.bodyLarge,
+                                        color = if (state.linux.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.weight(1f))
+                                }
                                 if (state.linux.ready && !state.linux.developerToolsReady) {
                                     TextButton(onClick = onInstallTools, enabled = state.commands.none {
-                                        it.isRunning && (it.command.startsWith("apk add") || it.command == "flowchat-install-tools")
+                                        it.isRunning && (it.command.startsWith("apk add") || it.command in setOf("floryx-install-tools", "flowchat-install-tools"))
                                     }) { Text(stringResource(R.string.terminal_install_tools)) }
                                 } else if (!state.linux.ready && !state.linux.preparing && state.linux.supported) {
                                     TextButton(onClick = onPrepare) { Text(stringResource(R.string.terminal_retry)) }

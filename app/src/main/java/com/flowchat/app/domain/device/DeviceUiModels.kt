@@ -369,17 +369,26 @@ object SensitiveScreenDetector {
             return SensitiveScreenDetection(true, "sensitive_activity")
         }
         val sensitiveEditable = elements.any { element ->
-            element.editable && SensitiveFieldTokens.any { token ->
-                element.displayText.contains(token, ignoreCase = true) ||
-                    element.hint.orEmpty().contains(token, ignoreCase = true) ||
-                    element.resourceId.orEmpty().contains(token, ignoreCase = true)
-            }
+            element.editable && (hasStrongFieldSignal(element) || hasShortFieldLabel(element))
         }
         return if (sensitiveEditable) {
             SensitiveScreenDetection(true, "sensitive_input")
         } else {
             SensitiveScreenDetection(false)
         }
+    }
+
+    private fun hasStrongFieldSignal(element: DeviceUiElement): Boolean = StrongFieldTokens.any { token ->
+        element.displayText.contains(token, ignoreCase = true) ||
+            element.hint.orEmpty().contains(token, ignoreCase = true) ||
+            element.resourceId.orEmpty().contains(token, ignoreCase = true)
+    }
+
+    private fun hasShortFieldLabel(element: DeviceUiElement): Boolean {
+        // Short acronyms describe a credential only in field metadata. Editable text can be a query.
+        return sequenceOf(element.hint, element.contentDescription, element.resourceId?.substringAfterLast('/'))
+            .filterNotNull()
+            .any { ShortFieldToken.containsMatchIn(IdentifierWordBoundary.replace(it, " ")) }
     }
 
     private val SensitivePackageTokens = listOf(
@@ -391,13 +400,13 @@ object SensitiveScreenDetector {
         ".payment"
     )
     private val StrongActivityTokens = listOf("paymentactivity", "checkoutactivity", "pinactivity")
-    private val SensitiveFieldTokens = listOf(
+    private val StrongFieldTokens = listOf(
         "password",
         "passwd",
-        "pin",
-        "cvv",
         "验证码",
         "支付密码",
         "银行卡号"
     )
+    private val IdentifierWordBoundary = Regex("(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
+    private val ShortFieldToken = Regex("(?<![a-z0-9])(?:pin|cvv2?)(?![a-z0-9])", RegexOption.IGNORE_CASE)
 }

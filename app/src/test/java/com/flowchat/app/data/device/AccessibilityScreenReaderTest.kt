@@ -52,6 +52,29 @@ class AccessibilityScreenReaderTest {
         return next
     }
 
+    @Test fun searchRemainsReadableButAnAndroidHintOutsideTheSelectorStillBlocksTheWindow() {
+        val root = node()
+        val search = child(root, node("search PIN shopping").apply {
+            isEditable = true
+            isFocusable = true
+            viewIdResourceName = "fixture:id/ping_search"
+            hintText = "Search apps"
+        })
+        child(root, node("Open app").apply { isClickable = true })
+        val selector = DeviceUiSelector(text = "Open app")
+        val readable = AccessibilityScreenReader.read(root, "Search", viewport, selector).snapshot
+        assertFalse(readable.sensitive)
+        assertEquals("Open app", readable.elements.single().displayText)
+
+        search.text = "PIN"
+        search.hintText = null
+        search.isShowingHintText = true
+        search.isFocusable = false
+        val blocked = AccessibilityScreenReader.read(root, "Search", viewport, selector).snapshot
+        assertEquals("sensitive_input", blocked.sensitivityReason)
+        assertTrue(blocked.elements.isEmpty())
+    }
+
     @Test fun documentOptInReadsOffscreenTextWithoutExposingOffscreenActionIndices() {
         val root = node()
         val web = child(root, node().apply { className = "android.webkit.WebView"; isScrollable = true })

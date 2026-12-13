@@ -2,11 +2,13 @@ package com.flowchat.app.data.network
 
 import android.util.Log
 import com.flowchat.app.BuildConfig
+import com.flowchat.app.data.db.UsageRecord
 import com.flowchat.app.domain.model.ChatDelta
 import com.flowchat.app.domain.model.ChatRequest
 import com.flowchat.app.domain.model.ChatToolCall
 import com.flowchat.app.domain.model.ChatToolCallDelta
 import com.flowchat.app.domain.model.ProviderConfig
+import com.flowchat.app.domain.provider.apiHost
 import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.timeout
@@ -24,6 +26,7 @@ import io.ktor.http.contentType
 import io.ktor.utils.io.readUTF8Line
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.emitAll
@@ -32,7 +35,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.contentOrNull
-import com.flowchat.app.domain.provider.apiHost
 
 @Singleton
 class KtorOpenAiCompatibleClient @Inject constructor(
@@ -44,7 +46,7 @@ class KtorOpenAiCompatibleClient @Inject constructor(
     private val meter get() = if (::usageTracker.isInitialized) usageTracker else null
 
     override fun streamChat(request: ChatRequest, provider: ProviderConfig, apiKey: String?): Flow<ChatDelta> = flow {
-        val protocol = modelProtocol(provider, request.model)
+        val protocol = request.protocolFor(provider)
         if (protocol == ModelProtocol.Gemini) {
             emitAll(KtorGeminiClient(geminiHttpClient ?: httpClient, json).streamChat(request, provider, apiKey))
             return@flow
@@ -53,7 +55,7 @@ class KtorOpenAiCompatibleClient @Inject constructor(
             emitAll(streamNative(request, provider, apiKey, protocol))
             return@flow
         }
-        val ticket = meter?.begin(request, provider)
+        var ticket: UsageRecord? = null
         var usageReported = false
         var completed = false
         var usageDeadline = 0L
@@ -61,44 +63,17 @@ class KtorOpenAiCompatibleClient @Inject constructor(
         var sawError = false
         val toolCallAccumulator = OpenAiToolCallAccumulator()
         val reasoningMetadata = ChatReasoningMetadata(json)
-        val payload = request.toOpenAiRequest(provider, stream = true).let {
-            if (ticket == null) it else it.copy(streamOptions = kotlinx.serialization.json.buildJsonObject {
-                put("include_usage", kotlinx.serialization.json.JsonPrimitive(true))
-            })
-        }
-        if (BuildConfig.DEBUG) {
-            Log.i(
-                TAG,
-                "request host=${provider.apiHost()} model=${request.model} messages=${request.messages.size} " +
-                    "hasApiKey=${!apiKey.isNullOrBlank()} stream=${payload.stream} thinking=${payload.thinking?.type}"
-            )
-        }
-        val statement = httpClient.preparePost {
-            url(provider.baseUrl.trimEnd('/') + "/chat/completions")
-            timeout {
-                requestTimeoutMillis = ChatRequestTimeoutMillis
-                socketTimeoutMillis = ChatSocketTimeoutMillis
-                connectTimeoutMillis = ChatConnectTimeoutMillis
-            }
-            contentType(ContentType.Application.Json)
-            header(HttpHeaders.Accept, "text/event-stream")
-            if (!apiKey.isNullOrBlank()) {
-                header(HttpHeaders.Authorization, "Bearer $apiKey")
-            }
-            provider.parseCustomHeaders().forEach { (key, value) ->
-                header(key, value)
-            }
-            setBody(payload)
-        }
-
-        statement.execute { response ->
+        executeModelRequest(request, provider, prepare = { attempt ->
+            ticket = meter?.begin(attempt, provider)
+            prepareChatCompletions(attempt, provider, apiKey, stream = true, includeUsage = ticket != null)
+        }) { response ->
             if (BuildConfig.DEBUG) {
                 Log.i(TAG, "response status=${response.status.value}")
             }
             if (!response.status.isSuccess()) {
                 sawError = true
                 emit(ChatDelta.Error(response.errorText()))
-                return@execute
+                return@executeModelRequest
             }
             val channel = response.bodyAsChannel()
             while (!channel.isClosedForRead) {
@@ -126,7 +101,7 @@ class KtorOpenAiCompatibleClient @Inject constructor(
                         } else if (sawOutput) {
                             emit(delta)
                         }
-                        return@execute
+                        return@executeModelRequest
                     }
                     is ChatDelta.Content -> {
                         sawOutput = true
@@ -146,13 +121,13 @@ class KtorOpenAiCompatibleClient @Inject constructor(
                     }
                     is ChatDelta.ToolCalls -> {
                         emit(delta)
-                        return@execute
+                        return@executeModelRequest
                     }
                     is ChatDelta.ProviderData -> emit(delta)
                     is ChatDelta.Error -> {
                         sawError = true
                         emit(delta)
-                        return@execute
+                        return@executeModelRequest
                     }
                 }
             }
@@ -160,8 +135,9 @@ class KtorOpenAiCompatibleClient @Inject constructor(
                 reasoningMetadata.event()?.let { emit(it) }
                 val calls = toolCallAccumulator.build()
                 if (calls.isNotEmpty()) emit(ChatDelta.ToolCalls(calls)) else if (sawOutput) emit(ChatDelta.Done)
-                return@execute
+                return@executeModelRequest
             }
+            channel.closedCause?.let { throw it }
             // EOF is not a successful finish: never execute a possibly truncated tool call.
             if (sawOutput || toolCallAccumulator.build().isNotEmpty()) {
                 sawError = true
@@ -189,7 +165,8 @@ class KtorOpenAiCompatibleClient @Inject constructor(
         apiKey: String?,
         protocol: ModelProtocol
     ): Flow<ChatDelta> = flow {
-        suspend fun statement(stream: Boolean, dispatchedRequest: ChatRequest = request) = httpClient.preparePost {
+        var ticket: UsageRecord? = null
+        suspend fun statement(stream: Boolean, dispatchedRequest: ChatRequest) = httpClient.preparePost {
             url(provider.baseUrl.trimEnd('/') + protocol.path())
             timeout {
                 requestTimeoutMillis = ChatRequestTimeoutMillis
@@ -203,22 +180,26 @@ class KtorOpenAiCompatibleClient @Inject constructor(
                 if (!apiKey.isNullOrBlank()) header("x-api-key", apiKey)
             } else if (!apiKey.isNullOrBlank()) header(HttpHeaders.Authorization, "Bearer $apiKey")
             provider.parseCustomHeaders().forEach { (key, value) -> header(key, value) }
-            setBody(dispatchedRequest.toWireBody(provider, stream, json))
+            setBody(dispatchedRequest.toWireBody(provider, stream, json, protocol))
         }
         if (BuildConfig.DEBUG) Log.i(TAG, "request host=${provider.apiHost()} model=${request.model} protocol=$protocol")
         var sawOutput = false
         var sawError = false
         var completed = false
         val parser = NativeModelStreamParser(protocol, json)
-        statement(true).execute { response ->
+        executeModelRequest(request, provider, prepare = {
+            ticket = meter?.begin(it, provider)
+            statement(true, it)
+        }) { response ->
             if (!response.status.isSuccess()) {
                 sawError = true
                 emit(ChatDelta.Error(response.errorText()))
-                return@execute
+                return@executeModelRequest
             }
             val channel = response.bodyAsChannel()
             while (!channel.isClosedForRead) {
                 val line = channel.readUTF8Line() ?: break
+                if (ticket != null && line.contains("\"usage\"")) meter?.report(ticket, line)
                 val deltas = parser.parseLine(line)
                 deltas.forEach { delta ->
                     if (delta is ChatDelta.Content || delta is ChatDelta.Reasoning || delta is ChatDelta.ToolCalls) sawOutput = true
@@ -226,16 +207,26 @@ class KtorOpenAiCompatibleClient @Inject constructor(
                     if (delta is ChatDelta.Done || delta is ChatDelta.ToolCalls) completed = true
                     emit(delta)
                 }
-                if (completed || sawError) return@execute
+                if (completed || sawError) return@executeModelRequest
             }
+            channel.closedCause?.let { throw it }
         }
-        if (sawOutput && !completed && !sawError) {
+        val hadOutput = sawOutput || parser.hasPartialOutput
+        if (hadOutput && !completed && !sawError) {
             emit(ChatDelta.Error("The model stream ended before the response completed. Please retry."))
-        } else if (!sawOutput && !sawError) {
+        } else if (!hadOutput && !sawError) {
             val prepared = prepareTaskModelRequest(request, provider)
-            val response = statement(false, prepared).execute()
-            if (!response.status.isSuccess()) emit(ChatDelta.Error(response.errorText()))
-            else NativeModelStreamParser(protocol, json).parseCompletion(response.bodyAsText()).forEach { emit(it) }
+            executeModelRequest(prepared, provider, prepare = {
+                ticket = meter?.begin(it, provider)
+                statement(false, it)
+            }) { response ->
+                if (!response.status.isSuccess()) emit(ChatDelta.Error(response.errorText()))
+                else {
+                    val body = response.bodyAsText()
+                    meter?.report(ticket, body)
+                    NativeModelStreamParser(protocol, json).parseCompletion(body).forEach { emit(it) }
+                }
+            }
         }
     }
 
@@ -243,42 +234,63 @@ class KtorOpenAiCompatibleClient @Inject constructor(
         // An empty stream may already have consumed input/output allowance. Its fallback
         // is another model dispatch and needs its own durable reservation before I/O.
         val prepared = prepareTaskModelRequest(request, provider)
-        val ticket = meter?.begin(prepared, provider)
-        val payload = prepared.toOpenAiRequest(provider, stream = false)
-        val response = httpClient.preparePost {
-            url(provider.baseUrl.trimEnd('/') + "/chat/completions")
-            timeout {
-                requestTimeoutMillis = ChatRequestTimeoutMillis
-                socketTimeoutMillis = ChatSocketTimeoutMillis
-                connectTimeoutMillis = ChatConnectTimeoutMillis
+        var ticket: UsageRecord? = null
+        return executeModelRequest(prepared, provider, prepare = { attempt ->
+            ticket = meter?.begin(attempt, provider)
+            prepareChatCompletions(attempt, provider, apiKey, stream = false)
+        }) { response ->
+            if (BuildConfig.DEBUG) Log.i(TAG, "fallback response status=${response.status.value}")
+            if (!response.status.isSuccess()) return@executeModelRequest listOf(ChatDelta.Error(response.errorText()))
+
+            val body = response.bodyAsText()
+            meter?.report(ticket, body)
+            val parsed = OpenAiStreamParser.parseCompletionBody(body)
+            buildList {
+                ChatReasoningMetadata.fromCompletion(body, json)?.let { add(it) }
+                if (parsed is ChatDelta.ToolCalls) {
+                    val message = json.parseToJsonElement(body).jsonObject["choices"]!!.jsonArray.first().jsonObject["message"]!!.jsonObject
+                    (message["reasoning_content"] ?: message["reasoning"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(ChatDelta.Reasoning(it)) }
+                    message["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(ChatDelta.Content(it)) }
+                }
+                add(parsed)
             }
-            contentType(ContentType.Application.Json)
-            if (!apiKey.isNullOrBlank()) {
-                header(HttpHeaders.Authorization, "Bearer $apiKey")
-            }
-            provider.parseCustomHeaders().forEach { (key, value) ->
-                header(key, value)
-            }
-            setBody(payload)
-        }.execute()
-        if (BuildConfig.DEBUG) {
-            Log.i(TAG, "fallback response status=${response.status.value}")
         }
-        if (!response.status.isSuccess()) {
-            return listOf(ChatDelta.Error(response.errorText()))
+    }
+
+    private suspend fun prepareChatCompletions(
+        request: ChatRequest,
+        provider: ProviderConfig,
+        apiKey: String?,
+        stream: Boolean,
+        includeUsage: Boolean = false
+    ) = httpClient.preparePost {
+        val payload = request.toOpenAiRequest(provider, stream).let {
+            if (!includeUsage) it else it.copy(streamOptions = kotlinx.serialization.json.buildJsonObject {
+                put("include_usage", kotlinx.serialization.json.JsonPrimitive(true))
+            })
         }
-        val body = response.bodyAsText()
-        meter?.report(ticket, body)
-        val parsed = OpenAiStreamParser.parseCompletionBody(body)
-        return buildList {
-            ChatReasoningMetadata.fromCompletion(body, json)?.let { add(it) }
-            if (parsed is ChatDelta.ToolCalls) {
-                val message = json.parseToJsonElement(body).jsonObject["choices"]!!.jsonArray.first().jsonObject["message"]!!.jsonObject
-                (message["reasoning_content"] ?: message["reasoning"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(ChatDelta.Reasoning(it)) }
-                message["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(ChatDelta.Content(it)) }
-            }
-            add(parsed)
+        if (stream && BuildConfig.DEBUG) {
+            Log.i(
+                TAG,
+                "request host=${provider.apiHost()} model=${request.model} messages=${request.messages.size} " +
+                    "hasApiKey=${!apiKey.isNullOrBlank()} stream=${payload.stream} thinking=${payload.thinking?.type}"
+            )
         }
+        url(provider.baseUrl.trimEnd('/') + "/chat/completions")
+        timeout {
+            requestTimeoutMillis = ChatRequestTimeoutMillis
+            socketTimeoutMillis = ChatSocketTimeoutMillis
+            connectTimeoutMillis = ChatConnectTimeoutMillis
+        }
+        contentType(ContentType.Application.Json)
+        if (stream) header(HttpHeaders.Accept, "text/event-stream")
+        if (!apiKey.isNullOrBlank()) {
+            header(HttpHeaders.Authorization, "Bearer $apiKey")
+        }
+        provider.parseCustomHeaders().forEach { (key, value) ->
+            header(key, value)
+        }
+        setBody(payload)
     }
 
     private fun ProviderConfig.parseCustomHeaders(): Map<String, String> {
@@ -289,7 +301,13 @@ class KtorOpenAiCompatibleClient @Inject constructor(
     }
 
     private suspend fun HttpResponse.errorText(): String {
-        val text = runCatching { body<String>() }.getOrDefault("")
+        val text = try {
+            body<String>()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            ""
+        }
         return "HTTP ${status.value}: ${text.ifBlank { status.description }}"
     }
 

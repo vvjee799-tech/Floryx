@@ -29,6 +29,25 @@ class UsageAccountingTest {
         assertEquals(800L, DeepSeekUsage.parse("""{"usage":{"prompt_tokens":1000,"completion_tokens":20,"prompt_cache_miss_tokens":200}}""")!!.cacheHit)
     }
 
+    @Test fun compatibleGatewaysReportCachedPromptTokensWithoutInventingUnknownHits() {
+        fun parsed(cached: Long) = DeepSeekUsage.parse(
+            """{"usage":{"prompt_tokens":500,"completion_tokens":11,"prompt_tokens_details":{"cached_tokens":$cached}}}"""
+        )!!.cacheHit
+        assertEquals(376L, parsed(376))
+        assertEquals(0L, parsed(0))
+        assertNull(parsed(-1))
+        assertNull(parsed(501))
+    }
+
+    @Test fun cacheRateWeightsKnownInputsAndExcludesMissingDetails() {
+        fun record(input: Long, hits: Long?) = UsageRecord("id", "c", "deepseek-flash", 0L,
+            inputTokens = input, outputTokens = 10L, cacheHitTokens = hits)
+        val unknown = listOf(record(5000, null), record(0, 0))
+        assertNull(com.flowchat.app.presentation.chat.knownCacheHitRate(unknown))
+        val mixed = unknown + listOf(record(100, 0), record(900, 800))
+        assertEquals(0.8, com.flowchat.app.presentation.chat.knownCacheHitRate(mixed)!!, 0.0001)
+    }
+
     @Test fun trailingUsageDeduplicatesPersistsAndHonorsToggle() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val name = "usage-accounting-test.db"

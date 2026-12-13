@@ -33,7 +33,7 @@ Floryx 内置免 Root 的 Alpine Linux 用户态命令行环境，并复用 Powe
 
 ## 工具链源与离线构建校验
 
-`flowchat-install-tools` 优先使用 Alpine 官方源，在连接超时或失败时自动回退镜像源，并保留发行版签名校验。
+`floryx-install-tools` 优先使用 Alpine 官方源，在连接超时或失败时自动回退镜像源，并保留发行版签名校验。
 
 内置核心原生组件包括 Alpine Linux 3.24.2、Termux PRoot 5.1.107.98、talloc 2.5.0 与 libandroid-shmem 0.7（版本与 SHA-256 记录于 `app/src/main/assets/terminal/runtime-manifest.json`，原生二进制对齐 16 KB ELF 段以适配 Android 15+）。
 

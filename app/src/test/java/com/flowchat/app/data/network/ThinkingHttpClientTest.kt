@@ -9,8 +9,16 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.*
 import io.ktor.http.content.OutgoingContent
 import io.ktor.serialization.kotlinx.json.json
+import java.io.EOFException
+import java.net.SocketException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLHandshakeException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +35,130 @@ class ThinkingHttpClientTest {
         install(HttpTimeout)
     }
 
+    private val testProvider = ProviderConfig(displayName = "Test", baseUrl = "https://example.test/v1", defaultModel = "test")
+    private val sseHeaders = headersOf(HttpHeaders.ContentType, "text/event-stream")
+
+    @Test fun searchTasksDispatchToResponsesAndKeepTheOriginalTools() = runTest {
+        for ((host, model, tool) in listOf(Triple("api.deepseek.com", "deepseek-flash", "deepseek_web_search"),
+            Triple("api.openai.com/v1", "gpt-5.4-mini", "web_search"))) {
+            val engine = MockEngine { sent ->
+                assertEquals("/" + host.substringAfter('/', "").let { if (it.isEmpty()) "" else "$it/" } + "responses", sent.url.encodedPath)
+                val body = json.parseToJsonElement((sent.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()).jsonObject
+                assertEquals(listOf("function", tool), body.getValue("tools").jsonArray.map { it.jsonObject.getValue("type").jsonPrimitive.content })
+                respond("""data: {"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}]}}""" + "\n\n", headers = sseHeaders)
+            }
+            http(engine).use { client ->
+                val task = request(model).copy(allowNativeSearch = true, tools = listOf(ChatToolDefinition("read", "Read", buildJsonObject {})))
+                val provider = testProvider.copy(baseUrl = "https://$host", defaultModel = model)
+                val events = KtorOpenAiCompatibleClient(client, json).streamChat(task, provider, null).toList()
+                assertTrue(ChatDelta.Content("ok") in events)
+                assertEquals(ChatDelta.Done, events.last())
+            }
+        }
+    }
+
+    @Test fun earlyConnectionFailuresCreateFreshBudgetedAttempts() = runTest {
+        val maxTokens = mutableListOf<Int>()
+        var reservations = 0
+        val budget = TaskModelRequestBudget { request, _ -> request.copy(maxTokens = ++reservations * 10) }
+        val engine = MockEngine { sent ->
+            val payload = json.parseToJsonElement((sent.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()).jsonObject
+            maxTokens += payload.getValue("max_tokens").jsonPrimitive.int
+            when (maxTokens.size) {
+                1 -> throw SocketException("Software caused connection abort")
+                2 -> throw UnknownHostException("Network is changing")
+                else -> respond("data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n", headers = sseHeaders)
+            }
+        }
+        http(engine).use { client ->
+            val deltas = withContext(budget) {
+                KtorOpenAiCompatibleClient(client, json).budgetedStreamChat(request("test"), testProvider, null).toList()
+            }
+            assertEquals(listOf(ChatDelta.Content("recovered"), ChatDelta.Done), deltas)
+        }
+        assertEquals(listOf(10, 20, 30), maxTokens)
+        assertEquals(3, reservations)
+    }
+
+    @Test fun repeatedConnectionFailuresStopAfterTwoRetriesAndTlsErrorsAreNotRetried() = runTest {
+        val failures = listOf(EOFException("No response headers") to 3, SSLHandshakeException("Untrusted certificate") to 1)
+        for ((failure, expectedCalls) in failures) {
+            var calls = 0
+            val engine = MockEngine { calls++; throw failure }
+            http(engine).use { client ->
+                val error = runCatching {
+                    KtorOpenAiCompatibleClient(client, json).streamChat(request("test"), testProvider, null).toList()
+                }.exceptionOrNull()
+                assertEquals(failure.javaClass, error?.javaClass)
+            }
+            assertEquals(expectedCalls, calls)
+        }
+    }
+
+    @Test fun cancellationAndBudgetRefusalDuringRetryPreventAnAdditionalDispatch() = runTest {
+        var calls = 0
+        val firstDispatch = CompletableDeferred<Unit>()
+        val engine = MockEngine {
+            calls++
+            firstDispatch.complete(Unit)
+            throw SocketException("Connection reset")
+        }
+        http(engine).use { client ->
+            val chat = KtorOpenAiCompatibleClient(client, json)
+            val cancelled = launch { chat.streamChat(request("test"), testProvider, null).toList() }
+            firstDispatch.await()
+            cancelled.cancelAndJoin()
+            assertEquals(1, calls)
+
+            var reservations = 0
+            val budget = TaskModelRequestBudget { request, _ ->
+                check(++reservations == 1) { "Model request budget exhausted" }
+                request
+            }
+            val failure = runCatching {
+                withContext(budget) { chat.budgetedStreamChat(request("test"), testProvider, null).toList() }
+            }.exceptionOrNull()
+            assertEquals("Model request budget exhausted", failure?.message)
+            assertEquals(2, calls)
+        }
+    }
+
+    @Test fun resetAfterHttpHeadersDoesNotRetryEvenWithNoContent() = runTest {
+        var calls = 0
+        val engine = MockEngine {
+            calls++
+            val reset = io.ktor.utils.io.ByteChannel().apply { close(SocketException("Connection reset")) }
+            respond(reset, headers = sseHeaders)
+        }
+        http(engine).use { client ->
+            val failure = runCatching {
+                KtorOpenAiCompatibleClient(client, json).streamChat(request("test"), testProvider, null).toList()
+            }.exceptionOrNull()
+            assertTrue(failure?.isModelConnectionFailure() == true)
+        }
+        assertEquals(1, calls)
+    }
+
+    @Test fun nativeStreamsRetryBeforeHeadersButNeverFallBackAfterPartialTools() = runTest {
+        val fixtures = listOf(
+            testProvider.copy(baseUrl = "https://api.openai.com/v1", defaultModel = "gpt-6-astra") to
+                """{"type":"response.output_item.added","item":{"type":"function_call","name":"observe_screen"}}""",
+            testProvider.copy(baseUrl = "https://api.anthropic.com/v1", defaultModel = "claude-sonnet-4-6") to
+                """{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"observe_screen"}}"""
+        )
+        for ((provider, toolStart) in fixtures) {
+            var calls = 0
+            val engine = MockEngine {
+                if (++calls == 1) throw SocketException("Software caused connection abort")
+                respond("data: $toolStart\n\n", headers = sseHeaders)
+            }
+            http(engine).use { client ->
+                val deltas = KtorOpenAiCompatibleClient(client, json).streamChat(request(provider.defaultModel), provider, null).toList()
+                assertTrue(deltas.single() is ChatDelta.Error)
+            }
+            assertEquals(2, calls)
+        }
+    }
 
     @Test fun truncatedStreamsNeverCompleteRetryOrExecutePartialTools() = runTest {
         val partials = listOf(

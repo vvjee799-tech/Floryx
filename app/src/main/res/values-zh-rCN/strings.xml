@@ -27,7 +27,11 @@
     <string name="assistant_name">AI 昵称</string>
     <string name="assistant_avatar">AI 头像</string>
     <string name="show_avatars">显示头像</string>
-    <string name="message_hint">发消息…</string>
+    <string name="greeting_chat">来聊会儿天吧…</string>
+    <string name="greeting_do">做点啥好呢…</string>
+    <string name="greeting_ideas">今天有什么想法…</string>
+    <string name="message_to_floryx">向 Floryx 发消息…</string>
+    <string name="message_to">向%1$s发消息…</string>
     <string name="create_conversation_to_chat">请新建会话再进行聊天</string>
     <string name="send">发送</string>
     <string name="stop">停止</string>
@@ -295,7 +299,6 @@
     <string name="force_stop_confirmation_title">强制停止 %1$s？</string>
     <string name="force_stop_confirmation_message">%1$s 中未保存的内容可能会丢失。</string>
     <string name="continue_action">继续</string>
-    <string name="floating_assistant">浮窗助手</string>
     <string name="floating_ball_title">悬浮球</string>
     <string name="floating_assistant_description">切到其他应用后也能查看进度和继续对话。长按悬浮球会将当前画面截图发送给已配置的模型并显示答案。</string>
     <string name="screen_question_action">截取当前画面并提问</string>
@@ -311,8 +314,6 @@
     <string name="screen_question_failed">未能截取并发送当前画面，未发送图片。请检查截图权限后重试。</string>
     <string name="floating_assistant_permission">允许显示在其他应用上层</string>
     <string name="floating_assistant_permission_required">需要先授予悬浮窗权限，助手才能出现在 Floryx 外。</string>
-    <string name="floating_assistant_running">Floryx 浮窗助手已就绪</string>
-    <string name="floating_assistant_notification_description">在 Floryx 协助使用其他应用时显示对话进度。</string>
     <string name="floating_assistant_browsing_app">正在浏览 %1$s</string>
     <string name="floating_assistant_working">正在后台处理</string>
     <string name="floating_assistant_thinking">正在思考…</string>
@@ -378,6 +379,11 @@
     <string name="settings_preferences">偏好</string>
     <string name="settings_about">关于</string>
     <string name="settings_about_version">v%1$s (%2$d)</string>
+    <string name="settings_feedback">反馈</string>
+    <string name="settings_feedback_gmail">通过谷歌邮箱反馈</string>
+    <string name="settings_feedback_qq">通过 QQ 邮箱反馈</string>
+    <string name="settings_feedback_email_address">邮箱地址</string>
+    <string name="settings_feedback_copy_address">复制地址</string>
     <string name="memory_count">%1$d 条</string>
     <string name="provider_quick_setup">添加服务商</string>
     <string name="provider_quick_setup_hint">选择服务商，配置 API 密钥即可使用。</string>
@@ -448,7 +454,6 @@
     <string name="terminal_settings_summary">Linux 工作区与系统命令</string>
     <string name="message_actions">消息操作</string>
     <string name="reply_activity">处理过程</string>
-    <string name="tool_running_elapsed">已运行 %1$d 秒</string>
     <string name="tool_action_run_command">运行命令</string>
     <string name="floating_status_ready">等待指令</string>
     <string name="floating_status_thinking">等待模型返回</string>
@@ -457,8 +462,8 @@
     <string name="floating_status_command">正在执行命令</string>
     <string name="floating_status_tool">正在执行操作</string>
     <string name="floating_status_confirmation">等待你的确认</string>
-    <string name="floating_status_paused">任务已暂停</string>
-    <string name="floating_status_finished">本轮已结束</string>
+    <string name="floating_status_paused">已暂停</string>
+    <string name="floating_status_finished">已完成</string>
     <string name="floating_status_stopped">任务已停止</string>
     <string name="floating_status_failed">任务已中断</string>
     <string name="floating_status_elapsed">已用时 %1$d 秒</string>
@@ -469,13 +474,14 @@
     <string name="floating_confirmation_reject">拒绝</string>
     <string name="usage_title">用量与余额</string>
     <string name="usage_enable">用量与余额</string>
-    <string name="behavior_policy_title">清空内置提示词</string>
+    <string name="behavior_policy_title">无审查模式</string>
     <string name="usage_setting_description">显示 Token 用量和账户余额，目前仅支持 DeepSeek。</string>
     <string name="usage_empty">暂无用量记录</string>
     <string name="usage_unsupported">仅支持 DeepSeek</string>
     <string name="usage_missing">用量尚未返回</string>
     <string name="usage_details">已记录输入：%1$s Token\n已记录输出：%2$s Token\n已知缓存命中：%3$s Token\n已返回用量：%4$d / %5$d 次请求</string>
     <string name="usage_incomplete">统计不完整：部分请求未返回用量。</string>
+    <string name="usage_cache_rate">输入缓存命中率（仅含已返回明细的请求）：%1$s</string>
     <string name="usage_cache_unknown">部分请求没有缓存明细，总量以服务商返回为准。</string>
     <string name="usage_explanation">统计本会话在开关开启后的请求，包括工具调用、上下文整理和记忆提取。关闭后保留已有记录。\n\n余额来自 DeepSeek 官方接口，是账户当前可用余额，并非本会话花费。暂不支持第三方服务商。</string>
     <string name="balance_amount">余额 %1$s</string>

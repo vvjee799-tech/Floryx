@@ -442,7 +442,9 @@ private fun CurrentProviderCard(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        ProviderLogo(providerName = provider?.displayName, modifier = Modifier.size(36.dp))
+        if (providerLogoRes(provider?.displayName) != null) {
+            ProviderLogo(providerName = provider?.displayName, modifier = Modifier.size(36.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = provider?.displayName ?: stringResource(R.string.none),

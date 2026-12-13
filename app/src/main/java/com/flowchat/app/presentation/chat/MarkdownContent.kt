@@ -28,8 +28,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.flowchat.app.R
+import com.flowchat.app.domain.model.MessageBlock
 import java.net.URI
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.commonmark.ext.autolink.AutolinkExtension
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
@@ -37,10 +39,12 @@ import org.commonmark.ext.gfm.strikethrough.StrikethroughExtension
 import org.commonmark.ext.gfm.tables.*
 import org.commonmark.node.*
 import org.commonmark.parser.Parser
+import org.commonmark.parser.IncludeSourceSpans
 
 internal object ChatMarkdown {
     private val parser = Parser.builder().extensions(listOf(TablesExtension.create(),
-        StrikethroughExtension.create(), AutolinkExtension.create())).build()
+        StrikethroughExtension.create(), AutolinkExtension.create()))
+        .includeSourceSpans(IncludeSourceSpans.BLOCKS).build()
     fun parse(source: String): Node = parser.parse(source)
     fun link(destination: String): String? = runCatching {
         val uri = URI(destination.trim())
@@ -52,20 +56,63 @@ internal object ChatMarkdown {
     }.getOrNull()
 }
 
-@Composable
-internal fun MarkdownContent(source: String, modifier: Modifier = Modifier) {
-    // Keep parsing off the UI thread, including during a streamed reply.
-    var document by remember { mutableStateOf<Node?>(null) }
-    LaunchedEffect(source) {
-        document = withContext(Dispatchers.Default) { ChatMarkdown.parse(source) }
+// Scoped to one message list. Nodes are read-only after parsing. Never cache live snapshots.
+internal class HistoryMarkdown {
+    private val documents = object : android.util.LruCache<String, Node>(64 * 1024) {
+        override fun sizeOf(key: String, value: Node) = key.length.coerceAtLeast(1024)
+        override fun create(key: String) = ChatMarkdown.parse(key)
     }
-    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
-        SelectionContainer(modifier) {
-            val node = document
-            if (node == null) Text(source, style = MaterialTheme.typography.bodyLarge)
-            else MarkdownChildren(node, 0)
+
+    fun document(source: String): Node = documents.get(source)
+
+    suspend fun prefetch(entries: List<DisplayChatMessage>, before: Int) = withContext(Dispatchers.Default) {
+        for (i in before - 1 downTo maxOf(0, before - 4)) {
+            val entry = entries.getOrNull(i) ?: continue
+            if (entry.isTurnStreaming) continue
+            for (block in entry.timelineBlocks) {
+                ensureActive()
+                if (block is MessageBlock.Text &&
+                    !block.id.startsWith("preferences:") && block.text.length <= documents.maxSize()) {
+                    document(block.text)
+                }
+            }
         }
     }
+}
+
+internal val LocalHistoryMarkdown = staticCompositionLocalOf<HistoryMarkdown?> { null }
+
+@Composable
+internal fun MarkdownContent(source: String, modifier: Modifier = Modifier, reveal: StreamReveal? = null) {
+    // When scrolling backwards, the first visible item anchors every row below it. Measuring
+    // raw markup even for one frame would move those rows when the formatted text replaces it.
+    val node = if (reveal == null) {
+        val history = LocalHistoryMarkdown.current
+        remember(history, source) { history?.document(source) ?: ChatMarkdown.parse(source) }
+    } else streamingDocument(source)
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        SelectionContainer(modifier) {
+            if (node == null) {
+                Text(revealedText(AnnotatedString(source), reveal, 0, LocalContentColor.current),
+                    style = MaterialTheme.typography.bodyLarge)
+            } else MarkdownChildren(node, 0, reveal)
+        }
+    }
+}
+
+@Composable
+private fun streamingDocument(source: String): Node? {
+    // Parse incoming snapshots only. If parsing falls behind, finish the current snapshot
+    // and pick up the newest one instead of starving the renderer by cancelling every parse.
+    var document by remember { mutableStateOf<Node?>(null) }
+    val latest by rememberUpdatedState(source)
+    LaunchedEffect(Unit) {
+        snapshotFlow { latest }.collect { input ->
+            val parsed = withContext(Dispatchers.Default) { ChatMarkdown.parse(input) }
+            if (input == latest || latest.startsWith(input)) document = parsed
+        }
+    }
+    return document
 }
 
 private fun Node.children(): List<Node> = buildList {
@@ -74,52 +121,66 @@ private fun Node.children(): List<Node> = buildList {
 }
 
 @Composable
-private fun MarkdownChildren(parent: Node, depth: Int) {
+private fun MarkdownChildren(parent: Node, depth: Int, reveal: StreamReveal?) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-        parent.children().forEach { MarkdownBlock(it, depth) }
+        parent.children().forEach { if (it.hasStarted(reveal)) MarkdownBlock(it, depth, reveal) }
     }
 }
 
 @Composable
-private fun MarkdownBlock(node: Node, depth: Int) {
+private fun Node.hasStarted(reveal: StreamReveal?): Boolean {
+    if (reveal == null) return true
+    val start = sourceSpans.firstOrNull()?.inputIndex ?: return true
+    val started by remember(reveal, start) { derivedStateOf { reveal.end > start } }
+    return started
+}
+
+@Composable
+private fun MarkdownBlock(node: Node, depth: Int, reveal: StreamReveal?) {
     if (depth > 32) { Text(markdownInline(node).text); return }
+    val start = node.sourceSpans.firstOrNull()?.inputIndex ?: 0
     when (node) {
-        is Paragraph -> Text(markdownInline(node), style = MaterialTheme.typography.bodyLarge)
-        is Heading -> Text(markdownInline(node), style = when (node.level) {
+        is Paragraph -> Text(revealedText(markdownInline(node), reveal, start, LocalContentColor.current),
+            style = MaterialTheme.typography.bodyLarge)
+        is Heading -> Text(revealedText(markdownInline(node), reveal, start, LocalContentColor.current), style = when (node.level) {
             1 -> MaterialTheme.typography.headlineSmall
             2 -> MaterialTheme.typography.titleLarge
             else -> MaterialTheme.typography.titleMedium
         }, fontWeight = FontWeight.SemiBold)
-        is FencedCodeBlock -> MarkdownCode(node.literal, node.info.substringBefore(' '))
-        is IndentedCodeBlock -> MarkdownCode(node.literal, "")
+        is FencedCodeBlock -> MarkdownCode(node.literal, node.info.substringBefore(' '), reveal,
+            node.sourceSpans.getOrNull(1)?.inputIndex ?: start)
+        is IndentedCodeBlock -> MarkdownCode(node.literal, "", reveal, start)
         is BulletList -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            node.children().forEach { item -> MarkdownListItem("•", item, depth) }
+            node.children().forEach { item -> if (item.hasStarted(reveal)) MarkdownListItem("•", item, depth, reveal) }
         }
         is OrderedList -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            node.children().forEachIndexed { index, item -> MarkdownListItem("${node.startNumber + index}.", item, depth) }
+            node.children().forEachIndexed { index, item ->
+                if (item.hasStarted(reveal)) MarkdownListItem("${node.startNumber + index}.", item, depth, reveal)
+            }
         }
         is BlockQuote -> {
             val border = MaterialTheme.colorScheme.outlineVariant
             Box(Modifier.drawBehind { drawLine(border, Offset.Zero, Offset(0f, size.height), 2.dp.toPx()) }
-                .padding(start = 14.dp)) { MarkdownChildren(node, depth + 1) }
+                .padding(start = 14.dp)) { MarkdownChildren(node, depth + 1, reveal) }
         }
-        is TableBlock -> MarkdownTable(node)
+        is TableBlock -> MarkdownTable(node, reveal)
         is ThematicBreak -> HorizontalDivider()
-        is HtmlBlock -> Text(node.literal, style = MaterialTheme.typography.bodyLarge)
-        else -> MarkdownChildren(node, depth + 1)
+        is HtmlBlock -> Text(revealedText(AnnotatedString(node.literal), reveal, start, LocalContentColor.current),
+            style = MaterialTheme.typography.bodyLarge)
+        else -> MarkdownChildren(node, depth + 1, reveal)
     }
 }
 
 @Composable
-private fun MarkdownListItem(marker: String, node: Node, depth: Int) {
+private fun MarkdownListItem(marker: String, node: Node, depth: Int, reveal: StreamReveal?) {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(marker, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.widthIn(min = 20.dp))
-        Box(Modifier.weight(1f)) { MarkdownChildren(node, depth + 1) }
+        Box(Modifier.weight(1f)) { MarkdownChildren(node, depth + 1, reveal) }
     }
 }
 
 @Composable
-private fun MarkdownCode(code: String, language: String) {
+private fun MarkdownCode(code: String, language: String, reveal: StreamReveal?, start: Int) {
     val clipboard = LocalClipboardManager.current
     var copied by remember(code) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant,
@@ -134,19 +195,22 @@ private fun MarkdownCode(code: String, language: String) {
                 Text(stringResource(if (copied) R.string.code_copied else R.string.copy_code))
             }
         }
-        Text(code.removeSuffix("\n"), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium,
+        val literal = remember(code) { AnnotatedString(code.removeSuffix("\n")) }
+        Text(revealedText(literal, reveal, start, LocalContentColor.current),
+            fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 4.dp))
     }
 }
 
 @Composable
-private fun MarkdownTable(table: TableBlock) {
+private fun MarkdownTable(table: TableBlock, reveal: StreamReveal?) {
     val rows = table.children().flatMap { it.children() }
     val columns = rows.maxOfOrNull { it.children().size } ?: return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val cellWidth = (maxWidth / columns.coerceAtLeast(1)).coerceIn(112.dp, 240.dp)
         Column(Modifier.horizontalScroll(rememberScrollState()).testTag("markdown-table")) {
             rows.forEach { row ->
+                if (!row.hasStarted(reveal)) return@forEach
                 Row {
                     row.children().forEach { cell ->
                         Text(markdownInline(cell), style = MaterialTheme.typography.bodyMedium,

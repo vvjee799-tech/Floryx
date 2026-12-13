@@ -60,6 +60,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
@@ -205,42 +207,32 @@ internal fun ConversationPresetBar(
                         val leftRect = defaultSlotBounds.translate(-stripBounds.left, -stripBounds.top)
                         val draggedRect = draggedRaw.translate(-stripBounds.left + dragOffsetX, -stripBounds.top)
                         Canvas(modifier = Modifier.matchParentSize()) {
-                            val cornerR = leftRect.height * 0.5f
-                            drawRoundRect(
-                                color = liquidColor,
-                                topLeft = leftRect.topLeft,
-                                size = leftRect.size,
-                                cornerRadius = CornerRadius(cornerR, cornerR)
-                            )
-                            drawRoundRect(
-                                color = liquidColor,
-                                topLeft = draggedRect.topLeft,
-                                size = draggedRect.size,
-                                cornerRadius = CornerRadius(draggedRect.height * 0.5f, draggedRect.height * 0.5f)
-                            )
-                            val lEdge = (leftRect.right - cornerR * 0.55f).coerceAtLeast(leftRect.center.x)
-                            val rEdge = (draggedRect.left + cornerR * 0.55f).coerceAtMost(draggedRect.center.x)
-                            if (rEdge > lEdge - 4f) {
-                                val span = (rEdge - lEdge).coerceAtLeast(0f)
-                                val midY = (leftRect.center.y + draggedRect.center.y) * 0.5f
-                                val neckHalf = (leftRect.height * 0.42f * fusionProgress *
-                                    (1f - (span / (fusionThresholdPx * 3.5f)).coerceAtMost(0.45f))).coerceAtLeast(3f)
-                                val c1x = lEdge + span * 0.35f
-                                val c2x = rEdge - span * 0.35f
-                                val path = Path().apply {
-                                    moveTo(lEdge, leftRect.top + 1f)
-                                    cubicTo(c1x, midY - neckHalf, c2x, midY - neckHalf, rEdge, draggedRect.top + 1f)
-                                    lineTo(rEdge, draggedRect.bottom - 1f)
-                                    cubicTo(c2x, midY + neckHalf, c1x, midY + neckHalf, lEdge, leftRect.bottom - 1f)
-                                    close()
+                            // Stretch only the facing ends. Stroke the union once, including during overlap.
+                            val reach = 8.dp.toPx() * fusionProgress
+                            val overlap = leftRect.right - draggedRect.left + 2 * reach
+                            val blend = (overlap / leftRect.height).coerceIn(0f, 1f)
+                            fun capsule(rect: Rect, target: Boolean): Path {
+                                val radius = rect.height / 2f
+                                val outer = CornerRadius(radius)
+                                val inner = CornerRadius(radius * (1f - blend))
+                                val start = if (target) outer else inner
+                                val end = if (target) inner else outer
+                                return Path().apply {
+                                    addRoundRect(RoundRect(
+                                        rect.left - if (target) 0f else reach, rect.top,
+                                        rect.right + if (target) reach else 0f, rect.bottom,
+                                        start, end, end, start
+                                    ))
                                 }
-                                drawPath(path = path, color = liquidColor)
-                                drawPath(
-                                    path = path,
-                                    color = liquidBorderColor,
-                                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
-                                )
                             }
+                            val outline = if (draggedRect.center.x <= leftRect.center.x || blend == 1f) {
+                                val bounds = Rect(minOf(leftRect.left, draggedRect.left), leftRect.top,
+                                    maxOf(leftRect.right, draggedRect.right), leftRect.bottom)
+                                Path().apply { addRoundRect(RoundRect(bounds, CornerRadius(bounds.height / 2f))) }
+                            } else Path.combine(PathOperation.Union, capsule(leftRect, true), capsule(draggedRect, false))
+                            drawPath(outline, liquidColor)
+                            drawPath(outline, liquidBorderColor,
+                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx()))
                         }
                     }
                 }

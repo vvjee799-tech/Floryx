@@ -35,42 +35,53 @@ object ScreenObservationContext {
             } }.toSet(), content.substring(offset + block.length), result.screenImage != null)
     }
 
+    // Keep the first pair's full reference stable. Subsequent historical screens can
+    // point back to it instead of rewriting the whole chain on every new observation.
+    // Recompute from retained sources so compaction cannot leave dangling references.
     fun referenceRepeatedControls(request: ChatRequest): ChatRequest {
-        val latest = mutableMapOf<String, ScreenControlContext>()
+        val scopes = request.messages.indices.filter { i ->
+            val message = request.messages[i]
+            message.role == "tool" && message.screenControls != null
+        }.groupBy { request.messages[it].screenControls!!.scopeKey }
+        if (scopes.isEmpty()) return request
         val projected = request.messages.toMutableList()
-        for (index in request.messages.indices.reversed()) {
-            val message = request.messages[index]
-            val source = message.screenControls ?: continue
-            if (message.role != "tool") continue
-            val imageNotice = if (source.hasScreenImage && message.images.isEmpty() && message.screenImageId == null)
-                ScreenVisionContext.OmittedImageNotice else ""
-            val reference = latest[source.scopeKey]
-            if (reference == null) {
-                latest[source.scopeKey] = source
-                projected[index] = message.copy(content = source.originalContent + imageNotice)
-                continue
+        for (indices in scopes.values) {
+            var anchor = indices.getOrElse(1) { indices.first() }
+            for (index in indices) {
+                val message = request.messages[index]
+                val source = message.screenControls!!
+                val original = source.originalContent
+                val preview = if (index == anchor || index == indices.last()) original else {
+                    val reference = request.messages[anchor].screenControls!!
+                    compact(source, reference, original) ?: original.also {
+                        // An unrelated full preview is a better candidate for subsequent rows.
+                        if (index > anchor) anchor = index
+                    }
+                }
+                val content = if (source.hasScreenImage && message.images.isEmpty() && message.screenImageId == null)
+                    preview + ScreenVisionContext.OmittedImageNotice else preview
+                if (message.content != content) projected[index] = message.copy(content = content)
             }
-            val referenceRows = reference.passiveRows.map { reference.rows[it] }.toSet()
-            val omitted = source.passiveRows.filter { source.rows[it] in referenceRows }.toSet()
-            if (omitted.isEmpty()) {
-                projected[index] = message.copy(content = source.originalContent + imageNotice)
-                continue
-            }
-            val marker = "[Historical observation: ${omitted.size} identical passive control rows are shown verbatim " +
-                "in the later observation screen_id=${reference.screenId}, source_message_id=${reference.sourceMessageId}. " +
-                "Referenced control_indices=${indexRanges(omitted.map { source.controlIndices[it] })}. " +
-                "Only repeated rows are referenced; this does not prove unchanged pages, missing controls, or action effects. " +
-                "Use read_task_history with message_ids=[\"${source.sourceMessageId}\"] for original stored evidence, " +
-                "or observe_screen for current targets. Never act using historical indices.]"
-            val firstOmitted = omitted.min()
-            val rows = source.rows.mapIndexedNotNull { row, value ->
-                if (row == firstOmitted) marker else value.takeIf { row !in omitted }
-            }
-            val compact = source.prefix + rows.joinToString("\n") + source.suffix
-            projected[index] = message.copy(content = compact.takeIf { it.length + 256 < source.originalContent.length }
-                ?.plus(imageNotice) ?: (source.originalContent + imageNotice))
         }
         return request.copy(messages = projected)
+    }
+
+    private fun compact(source: ScreenControlContext, reference: ScreenControlContext, original: String): String? {
+        val referenceRows = reference.passiveRows.map { reference.rows[it] }.toSet()
+        val omitted = source.passiveRows.filter { source.rows[it] in referenceRows }.toSet()
+        if (omitted.isEmpty()) return null
+        val marker = "[Historical observation: ${omitted.size} identical passive control rows are shown verbatim " +
+            "in observation screen_id=${reference.screenId}, source_message_id=${reference.sourceMessageId}. " +
+            "Referenced control_indices=${indexRanges(omitted.map { source.controlIndices[it] })}. " +
+            "Only repeated rows are referenced; this does not prove unchanged pages, missing controls, or action effects. " +
+            "Use read_task_history with message_ids=[\"${source.sourceMessageId}\"] for original stored evidence, " +
+            "or observe_screen for current targets. Never act using historical indices.]"
+        val firstOmitted = omitted.min()
+        val rows = source.rows.mapIndexedNotNull { row, value ->
+            if (row == firstOmitted) marker else value.takeIf { row !in omitted }
+        }
+        val compact = source.prefix + rows.joinToString("\n") + source.suffix
+        return compact.takeIf { it.length + 256 < original.length }
     }
 
     private fun indexRanges(indices: List<Int>): String {

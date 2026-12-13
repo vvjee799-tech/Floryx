@@ -16,7 +16,13 @@ data class ThinkingSupport(
 ) {
     val supported get() = style != ThinkingStyle.Unsupported
     fun isEnabled(requested: Boolean) = supported && (fixedOn || !canDisable || requested)
-    fun normalize(effort: ThinkingEffort) = effort.takeIf { it == ThinkingEffort.Auto || it in efforts } ?: ThinkingEffort.Auto
+    // Preserve the requested level in storage. Only translate it at the model boundary.
+    fun normalize(effort: ThinkingEffort): ThinkingEffort {
+        if (effort == ThinkingEffort.Auto || effort in efforts) return effort
+        if (effort == ThinkingEffort.Minimal || effort == ThinkingEffort.XHigh) return ThinkingEffort.Auto
+        // Equal distances favor the lower cost option.
+        return efforts.minByOrNull { kotlin.math.abs(it.ordinal - effort.ordinal) } ?: ThinkingEffort.Auto
+    }
 
     companion object {
         private val lowHighMax = listOf(ThinkingEffort.Low, ThinkingEffort.High, ThinkingEffort.Max)
@@ -90,6 +96,8 @@ data class ThinkingSupport(
                 name.startsWith("grok-4.3") -> ThinkingSupport(ThinkingStyle.Grok, efforts = standard)
                 name.startsWith("grok-4") && !name.contains("non-reasoning") ->
                     ThinkingSupport(ThinkingStyle.Grok, canDisable = false, fixedOn = true)
+                name == "minimax-m4" && provider?.isBailian() == true -> ThinkingSupport(ThinkingStyle.MiniMax,
+                    canDisable = false, fixedOn = true, efforts = full)
                 name.startsWith("minimax-m3.1") -> ThinkingSupport(ThinkingStyle.MiniMax,
                     canDisable = false, fixedOn = true, efforts = full)
                 name.startsWith("minimax-m3") -> ThinkingSupport(ThinkingStyle.MiniMax)
@@ -117,3 +125,9 @@ data class ThinkingSupport(
 }
 
 fun ProviderConfig.apiHost(): String = runCatching { URI(baseUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+
+fun ProviderConfig.isBailian(): Boolean {
+    val host = apiHost()
+    return host.endsWith(".maas.aliyuncs.com") || host == "dashscope.aliyuncs.com" ||
+        (host.startsWith("dashscope-") && host.endsWith(".aliyuncs.com"))
+}
