@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/floryx-demo.gif" alt="Floryx 1.3.0 演示动图" width="760" />
+  <img src="docs/assets/floryx-demo.gif" alt="Floryx — 你的安卓 AI 智能体" width="720" />
 </p>
 
 <h2 align="center">Floryx · Android 端侧自主多模态 AI 智能体</h2>
