@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/floryx-title-dark-v2.svg" />
-    <img src="docs/assets/floryx-title-v2.svg" alt="Floryx — 让想法生长，让任务落地" width="900" />
-  </picture>
+  <img src="docs/assets/floryx-demo.gif" alt="Floryx 1.3.0 演示动图" width="760" />
 </p>
 
 <h2 align="center">Floryx · Android 端侧自主多模态 AI 智能体</h2>
@@ -25,10 +22,6 @@
   <a href="#architecture">技术架构</a>&nbsp; · &nbsp;
   <a href="#documentation">文档导航</a>&nbsp; · &nbsp;
   <a href="#feedback">反馈与联系</a>
-</p>
-
-<p align="center">
-  <img src="docs/assets/floryx-demo.gif" alt="Floryx 1.3.0 演示动图" width="760" />
 </p>
 
 ---
