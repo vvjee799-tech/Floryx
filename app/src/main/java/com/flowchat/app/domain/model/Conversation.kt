@@ -4,7 +4,7 @@ import java.util.UUID
 
 data class Conversation(
     val id: String = UUID.randomUUID().toString(),
-    val title: String = "New chat",
+    val title: String = DefaultTitle,
     val providerId: String,
     val modelName: String,
     val assistantName: String = "",
@@ -22,4 +22,8 @@ data class Conversation(
     val isPinned: Boolean = false,
     val isArchived: Boolean = false,
     val presetId: String? = null
-)
+) {
+    companion object {
+        const val DefaultTitle = "New chat"
+    }
+}

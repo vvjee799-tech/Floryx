@@ -53,8 +53,8 @@ android {
         applicationId = "com.floryx.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.3.0"
+        versionCode = 7
+        versionName = "1.4.0"
 
         buildConfigField("String", "SEARCH_PROXY_URL", "\"${searchProxyUrl.replace("\"", "\\\"")}\"")
         buildConfigField("boolean", "NATIVE_VOICE_REAL_RUNTIME", "false")

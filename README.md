@@ -7,7 +7,7 @@
 <p align="center"><b>让想法生长，让任务落地。</b></p>
 
 <p align="center">
-  <code>Version 1.2.0</code>&nbsp; • &nbsp;
+  <code>Version 1.4.0</code>&nbsp; • &nbsp;
   <code>Android 8.0+ (API 26+)</code>&nbsp; • &nbsp;
   <code>Kotlin · Jetpack Compose</code>&nbsp; • &nbsp;
   <a href="LICENSE"><code>MIT License</code></a>
@@ -55,6 +55,7 @@
 - **DeepSeek 1M 上下文与余额看板**：深度适配 DeepSeek 全系列百万上下文窗口与预算预留，并提供官方 API 账户余额与请求级 Token 用量统计（含缓存命中统计）。
 - **任务检查点与语义压缩**：参考结构化检查点机制对长对话进行无损边界摘要与压缩，持久化任务状态与进度，支持中断恢复与原文证据按需回查（详见 [检查点与压缩说明](docs/context-checkpoints.md)）。
 - **多模态与文档解析**：支持图片（JPG / PNG / WebP）与 TXT、PDF、DOCX、XLSX、PPTX、OpenDocument 等格式附件解析，支持会话置顶、归档、重命名与 Markdown 导出（详见 [附件规范](docs/attachments.md)）。
+- **会话自动命名**在普通新会话中先显示首句，再由当前模型后台提炼标题。每个新会话最多发起一次命名请求，可能产生少量费用。命名仅使用首条消息的前 1200 个字符，不发送附件内容或历史对话。生成失败时保留首句，手动改名后以手动标题为准。
 
 ### 2. 👁️ 屏幕感知与像人一样的自主手机操作
 
@@ -75,6 +76,7 @@
 - **悬浮球与答题模式**：跨应用运行期间可在悬浮球查看简洁进度与耗时，高危操作支持在浮窗直接允许或拒绝；开启「答题模式」后，长按悬浮球截取当前画面并在屏幕顶部暖黑透明横幅实时输出答案。
 - **系统助手与跨应用分享**：支持注册为系统默认数字助手（`ACTION_ASSIST` / `VoiceInteractionService`）、添加系统快捷设置磁贴，并支持通过系统「分享给 Floryx / 交给 Floryx」划词或转发文本快速总结与入草稿。
 - **后台保活与中断恢复**：任务可在切离聊天页后通过前台服务继续执行并从通知栏停止；应用被系统中断后可保留证据并由用户选择继续或结束。
+- **定时任务与周期调度**：支持在侧边栏「定时任务」或普通聊天中用自然语言创建、管理一次性与周期性定时任务（含消息内状态卡片、跳过本次/撤销、精确闹钟授权引导及重启自恢复，详见 [定时任务说明](docs/scheduled-tasks.md)）。
 
 ### 5. 🎙️ 原生语音接管（实验：替代 vivo 蓝心小 V）
 
@@ -82,7 +84,7 @@
 
 > **重要声明（Compatibility & Disclaimer）**
 > - **严格实验范围**：该功能目前为实验模块，需设备具备 **Root + LSPosed（Xposed API 102）**，且仅适配官方签名的 `com.vivo.ai.copilot` **`6.11.1.1`**（`versionCode = 6110101`）；不适配其他机型或系统版本。
-> - **正式版配对分发（自 v1.0.1 起）**：`Floryx-v1.2.0.apk` 已原生支持受 `PackageManager.SIGNATURE_MATCH` 签名校验保护的语音桥接端点，GitHub Release 页面同步附带同一张正式证书签名的可选模块 **`Floryx-VoiceBridge-v1.2.0.apk`**，符合上述条件的设备无需自编译源码即可直接配对安装；普通用户若不安装该模块，外部应用无法调用此端点。完整步骤与风险说明见 [原生语音接管使用指南](docs/native-voice-bridge.md)。
+> - **正式版配对分发（自 v1.0.1 起）**：`Floryx-v1.4.0.apk` 已原生支持受 `PackageManager.SIGNATURE_MATCH` 签名校验保护的语音桥接端点，GitHub Release 页面同步附带同一张正式证书签名的可选模块 **`Floryx-VoiceBridge-v1.4.0.apk`**，符合上述条件的设备无需自编译源码即可直接配对安装；普通用户若不安装该模块，外部应用无法调用此端点。完整步骤与风险说明见 [原生语音接管使用指南](docs/native-voice-bridge.md)。
 > - **免责声明**：本模块与 vivo / iQOO 官方无任何隶属或合作关系，系统升级可能导致兼容失效，请自行评估风险后使用。
 
 > **其他实验功能与支持边界**
@@ -98,13 +100,13 @@
 
 从 [GitHub Releases](https://github.com/vvjee799-tech/Floryx/releases/latest) 获取正式版安装包与校验文件：
 
-- **正式版主应用 APK**：[⬇️ 下载 Floryx v1.2.0 (`Floryx-v1.2.0.apk`)](https://github.com/vvjee799-tech/Floryx/releases/download/v1.2.0/Floryx-v1.2.0.apk)（普通用户仅安装此包即可）
-- **可选实验语音桥接 APK**：[⬇️ 下载 Floryx VoiceBridge v1.2.0 (`Floryx-VoiceBridge-v1.2.0.apk`)](https://github.com/vvjee799-tech/Floryx/releases/download/v1.2.0/Floryx-VoiceBridge-v1.2.0.apk)（替代 vivo 蓝心小 V `6.11.1.1`，需 Root + LSPosed，且须与同版本正式包配对）
-- **SHA-256 校验文件**：[SHA256SUMS.txt](https://github.com/vvjee799-tech/Floryx/releases/download/v1.2.0/SHA256SUMS.txt)
-- **包名与版本**：`com.floryx.app` · `v1.2.0 (5)`（Release + R8 构建，非调试包）
+- **正式版主应用 APK**：[⬇️ 下载 Floryx v1.4.0 (`Floryx-v1.4.0.apk`)](https://github.com/vvjee799-tech/Floryx/releases/download/v1.4.0/Floryx-v1.4.0.apk)（普通用户仅安装此包即可）
+- **可选实验语音桥接 APK**：[⬇️ 下载 Floryx VoiceBridge v1.4.0 (`Floryx-VoiceBridge-v1.4.0.apk`)](https://github.com/vvjee799-tech/Floryx/releases/download/v1.4.0/Floryx-VoiceBridge-v1.4.0.apk)（替代 vivo 蓝心小 V `6.11.1.1`，需 Root + LSPosed，且须与同版本正式包配对）
+- **SHA-256 校验文件**：[SHA256SUMS.txt](https://github.com/vvjee799-tech/Floryx/releases/download/v1.4.0/SHA256SUMS.txt)
+- **包名与版本**：`com.floryx.app` · `v1.4.0 (7)`（Release + R8 构建，非调试包）
 - **系统与架构**：Android 8.0 (API 26) 及以上（屏幕截图需 Android 11+，内置 Linux 支持 `arm64-v8a` / `x86_64`）
 
-> 💡 已安装 `v1.0.0 – v1.1.1`（`com.floryx.app`）的用户可直接覆盖升级，聊天记录、模型配置与权限授权不会丢失；若此前使用的是更早期的 `com.flowchat.app` 或 `.debug` 测试包，正式包使用独立包名 **`com.floryx.app`**，会共存安装、互不覆盖。
+> 💡 已安装 `v1.0.0 – v1.3.0`（`com.floryx.app`）的用户可直接覆盖升级，聊天记录、模型配置与权限授权不会丢失；若此前使用的是更早期的 `com.flowchat.app` 或 `.debug` 测试包，正式包使用独立包名 **`com.floryx.app`**，会共存安装、互不覆盖。
 
 ---
 
@@ -176,6 +178,7 @@ python tools/check_lint_delta.py
 - 🧠 [会话检查点与长历史压缩](docs/context-checkpoints.md)
 - 🖼️ [图片与文档附件解析](docs/attachments.md)
 - 🗂️ [本地摘要式记忆机制](docs/memory.md)
+- ⏰ [定时任务使用与验收说明](docs/scheduled-tasks.md)
 - 🎙️ [原生语音接管：替代 vivo 蓝心小 V（实验）](docs/native-voice-bridge.md)
 - 📦 [正式版构建与发布流程](docs/releasing.md)
 - 📋 [更新日志 (CHANGELOG)](CHANGELOG.md)

@@ -20,6 +20,10 @@ interface ConversationDao {
     @Query("UPDATE conversations SET title = :title, updatedAt = :updatedAt WHERE id = :id")
     suspend fun updateTitle(id: String, title: String, updatedAt: Long)
 
+    // A delayed title must neither overwrite a rename nor move a chat up the history.
+    @Query("UPDATE conversations SET title = :title WHERE id = :id AND title = :expected")
+    suspend fun replaceTitleIfUnchanged(id: String, expected: String, title: String): Int
+
     @Query("UPDATE conversations SET isPinned = :pinned WHERE id = :id")
     suspend fun setPinned(id: String, pinned: Boolean)
 

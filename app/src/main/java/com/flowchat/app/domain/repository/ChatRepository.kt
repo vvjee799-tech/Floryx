@@ -51,6 +51,8 @@ interface ChatRepository {
     suspend fun clearPresetReferences(presetId: String) {}
     suspend fun updateConversationModel(id: String, providerId: String, modelName: String)
     suspend fun updateConversationTitle(id: String, title: String)
+    /** Only stores an automatic title when the current title still matches, without changing recency. */
+    suspend fun replaceTitleIfUnchanged(id: String, expected: String, title: String): Boolean = false
     suspend fun appendMessage(
         conversationId: String,
         role: MessageRole,

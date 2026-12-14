@@ -80,7 +80,6 @@ class RoomChatRepository @Inject constructor(
     override suspend fun createConversation(providerId: String, modelName: String): Conversation {
         val now = System.currentTimeMillis()
         val conversation = Conversation(
-            title = "New chat",
             providerId = providerId,
             modelName = modelName,
             createdAt = now,
@@ -141,6 +140,9 @@ class RoomChatRepository @Inject constructor(
     override suspend fun updateConversationTitle(id: String, title: String) {
         conversationDao.updateTitle(id, title, System.currentTimeMillis())
     }
+
+    override suspend fun replaceTitleIfUnchanged(id: String, expected: String, title: String): Boolean =
+        conversationDao.replaceTitleIfUnchanged(id, expected, title) == 1
 
     override suspend fun appendMessage(
         conversationId: String,

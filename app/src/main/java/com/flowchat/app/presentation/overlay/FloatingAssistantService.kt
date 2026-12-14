@@ -1411,16 +1411,17 @@ internal fun ExpandedAssistantPanel(
             Spacer(Modifier.height(8.dp))
             if (confirmation != null && state.conversationId != null) {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    val scheduling = confirmation.toolName in com.flowchat.app.domain.schedule.ScheduleTools.names
                     val systemCommand = confirmation.toolName == TerminalToolDefinitions.Run
                     Text(
-                        text = if (systemCommand) stringResource(R.string.terminal_system_approval_title)
+                        text = if (scheduling) confirmation.title else if (systemCommand) stringResource(R.string.terminal_system_approval_title)
                             else stringResource(R.string.force_stop_confirmation_title, confirmation.title),
                         style = MaterialTheme.typography.titleSmall,
                         modifier = Modifier.padding(horizontal = 8.dp)
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = if (systemCommand) stringResource(R.string.terminal_system_approval_message, confirmation.title, confirmation.message)
+                        text = if (scheduling) confirmation.message else if (systemCommand) stringResource(R.string.terminal_system_approval_message, confirmation.title, confirmation.message)
                             else stringResource(R.string.force_stop_confirmation_message, confirmation.title),
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.padding(horizontal = 8.dp)

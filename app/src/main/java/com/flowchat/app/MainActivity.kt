@@ -40,6 +40,7 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var deviceAssistantGateway: DeviceAssistantGateway
     private var nativeSplashDismissed by mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.S)
     private var answerConversationId by mutableStateOf<String?>(null)
+    private var showScheduleHistory by mutableStateOf(false)
     private var accessibilityReconnect: Job? = null
 
     override fun attachBaseContext(newBase: Context) {
@@ -48,6 +49,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        showScheduleHistory = savedInstanceState == null &&
+            intent.action == com.flowchat.app.data.schedule.ScheduleRunner.OpenHistory
         answerConversationId = if (savedInstanceState != null) savedInstanceState.getString("answer_navigation")
             else answerOwner(intent)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -86,7 +89,9 @@ class MainActivity : ComponentActivity() {
                         appAppearance = appearance
                         AppAppearance.save(this, appearance)
                     }, answerConversationId = answerConversationId,
-                        onAnswerNotificationHandled = { answerConversationId = null })
+                        onAnswerNotificationHandled = { answerConversationId = null },
+                        showScheduleHistory = showScheduleHistory,
+                        onScheduleHistoryHandled = { showScheduleHistory = false })
                 }
             }
         }
@@ -100,6 +105,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        showScheduleHistory = intent.action == com.flowchat.app.data.schedule.ScheduleRunner.OpenHistory
         answerConversationId = answerOwner(intent)
     }
 

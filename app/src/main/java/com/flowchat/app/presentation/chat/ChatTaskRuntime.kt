@@ -32,6 +32,7 @@ import com.flowchat.app.domain.device.DeviceTaskControl
 import com.flowchat.app.domain.device.DeviceExecutionTarget
 import com.flowchat.app.domain.device.UnavailableDeviceAssistantGateway
 import com.flowchat.app.domain.chat.ReplyPolicy
+import com.flowchat.app.domain.chat.ConversationTitle
 import com.flowchat.app.domain.chat.TaskPowerOwner
 import com.flowchat.app.domain.chat.TaskPowerWork
 import com.flowchat.app.data.task.TaskPowerMonitor
@@ -42,6 +43,10 @@ import com.flowchat.app.domain.chat.TaskRecovery
 import com.flowchat.app.domain.chat.TaskRecoveryGate
 import com.flowchat.app.domain.chat.TaskRunMetadata
 import com.flowchat.app.domain.chat.TaskGoalStatus
+import com.flowchat.app.domain.schedule.ScheduleTools
+import com.flowchat.app.data.schedule.ChatScheduleSession
+import com.flowchat.app.data.schedule.ScheduleStore
+import com.flowchat.app.data.schedule.ScheduleReply
 import com.flowchat.app.domain.chat.TaskExecutionBudget
 import com.flowchat.app.domain.chat.TaskExecutionBudgetLimits
 import com.flowchat.app.domain.chat.TaskBudgetDecision
@@ -59,6 +64,7 @@ import com.flowchat.app.domain.device.PublicAppActions
 import com.flowchat.app.domain.device.CalendarEventSave
 import com.flowchat.app.domain.device.CalendarTimeEdit
 import com.flowchat.app.data.chat.TaskContextManager
+import com.flowchat.app.data.chat.ConversationTitleGenerator
 import com.flowchat.app.data.chat.PreparedTaskContext
 import com.flowchat.app.domain.model.ReplyPhase
 import com.flowchat.app.domain.chat.ChatRequestFactory
@@ -134,6 +140,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -178,9 +185,19 @@ class ChatTaskRuntime @Inject constructor(
     @com.flowchat.app.di.TaskBudgetClock private val budgetClockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
     private val effectRegistry: TaskEffectRegistry = TaskEffectRegistry(),
     private val persistenceObserver: TaskPersistenceObserver = TaskPersistenceObserver(),
-    private val conversationPresetRepository: ConversationPresetRepository? = null
+    private val conversationPresetRepository: ConversationPresetRepository? = null,
+    private val scheduleStore: ScheduleStore? = null,
+    // App injection supplies this. Standalone task diagnostics have a scripted task-only client.
+    private val titleGenerator: ConversationTitleGenerator? = null
 ) {
     internal val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val titleJobs = mutableMapOf<String, Job>()
+    private val pendingTitleReveals = MutableStateFlow<Map<String, TitleReveal>>(emptyMap())
+    internal val titleReveals = pendingTitleReveals.asStateFlow()
+
+    internal fun consumeTitleReveal(id: String) {
+        pendingTitleReveals.update { it - id }
+    }
     val conversationPresets = (conversationPresetRepository?.observePresets() ?: flowOf(emptyList()))
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), emptyList())
     private val modelCatalog = ProviderModelCatalog(scope, providerRepository, modelCatalogClient)
@@ -195,7 +212,10 @@ class ChatTaskRuntime @Inject constructor(
     }
     fun renameConversation(id: String, title: String) {
         val clean = title.trim().take(160)
-        if (clean.isNotEmpty()) scope.launch { chatRepository.updateConversationTitle(id, clean) }
+        if (clean.isNotEmpty()) scope.launch {
+            cancelAutomaticTitle(id)
+            chatRepository.updateConversationTitle(id, clean)
+        }
     }
     fun pinConversation(id: String, pinned: Boolean) {
         scope.launch { chatRepository.setConversationPinned(id, pinned) }
@@ -1185,6 +1205,7 @@ class ChatTaskRuntime @Inject constructor(
             val persistence = stoppedTurnPersistence[id]
             runningJob?.join()
             persistence?.join()
+            cancelAutomaticTitle(id)
             for (command in workspaceCommandBlockers(id)) {
                 val terminal = requireNotNull(terminalManager)
                 if (command.isRunning) terminal.cancel(id, command.id)
@@ -1741,6 +1762,7 @@ class ChatTaskRuntime @Inject constructor(
             screenQuestionConversation.value = null
             floatingAssistantBridge.clearAnswerBanner()
         }
+        val requestedAt = java.time.LocalDateTime.now()
         val sentSettings = appSettingsStore.state.value
         deviceAssistantGateway.refreshSafetyState()
         val target = DeviceExecutionTarget(sentSettings.installId, selectedConversationId, sentSettings.powerModeEnabled && !sharedTextSummary,
@@ -1960,15 +1982,13 @@ class ChatTaskRuntime @Inject constructor(
                     attachmentText = attachment?.text?.takeIf { it.isNotEmpty() },
                     attachmentImagePath = attachment?.imagePath,
                     attachmentMimeType = attachment?.mimeType
-                ).also { appended ->
+                ).also {
                     userStored = true
-                    val previousUserMessages = chatRepository.getMessages(conversation.id)
-                        .count { it.role == MessageRole.User && it.id != appended.id }
-                    if (previousUserMessages == 0) {
-                        val title = externalInput?.titleHint
-                            ?: if (externalInput?.screenQuestion == true) "答题模式"
-                            else com.flowchat.app.domain.chat.ConversationTitle.from(text, attachment?.name)
-                        chatRepository.updateConversationTitle(conversation.id, title)
+                    if (conversation.title == Conversation.DefaultTitle && existingMessages.none { it.role == MessageRole.User }) {
+                        val hint = externalInput?.titleHint ?: if (turn.isScreenQuestion) "答题模式" else null
+                        val fallback = hint ?: ConversationTitle.from(text, attachment?.name)
+                        val saved = chatRepository.replaceTitleIfUnchanged(conversation.id, conversation.title, fallback)
+                        if (saved && hint == null && text.isNotBlank() && titleGenerator != null) turn.pendingTitle = fallback
                     }
                 }
             }
@@ -2010,6 +2030,38 @@ class ChatTaskRuntime @Inject constructor(
             val history = chatRepository.getMessages(conversation.id)
                 .filter { it.id != assistant.id }
                 .ifEmpty { listOfNotNull(user) }
+            // Only fresh typed turns may schedule work. Alarm dispatch, replay, shares and
+            // attachment content must never create another scheduled invocation.
+            val scheduling = if (scheduleStore != null && externalInput == null && attachment == null &&
+                !isContinuation && !turn.recoveryRequired && !revision) {
+                val previous = ScheduleTools.ids(history.lastOrNull { it.role == MessageRole.Assistant }?.executionContext)
+                val direct = ScheduleTools.direct(text, requestedAt)
+                if (direct != null || ScheduleTools.matches(text, previous)) ChatScheduleSession(scheduleStore,
+                    com.flowchat.app.domain.assistant.AssistantModelSelection.from(freshConversation),
+                    requestedAt, previous, chinese, direct) else null
+            } else null
+            turn.scheduling = scheduling
+            suspend fun finishSchedule(session: ChatScheduleSession, call: ChatToolCall?, reasoning: String = "") {
+                val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
+                reducer.clearTrailingUnpublishedText()
+                reducer.sealTailThinking()
+                if (call != null && call.name in ScheduleTools.names) {
+                    executeToolCalls(listOf(call), assistant.id, conversation.id, conversation.modelName,
+                        ToolCallLoopGuard(MaxConsecutiveIdenticalToolCalls) { isFullAccess() }, ScheduleTools.names)
+                }
+                val reply = turn.scheduleReply ?: session.invalid()
+                reducer.replaceFinalText(reply.text, ReplyPhase.Answer)
+                chatRepository.updateMessageWithBlocks(assistant.id, reply.text,
+                    if (reply.error) MessageStatus.Failed else MessageStatus.Complete, reasoning,
+                    replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
+                turn.activeAssistantContent = reply.text
+                turn.outcome = if (reply.error) "Failed" else "Completed"
+                if (!reply.error) completedAnswer = reply.text
+            }
+            if (scheduling?.direct != null) {
+                finishSchedule(scheduling, scheduling.direct)
+                return@launch
+            }
             val activeProfile = promptProfileRepository.getActiveProfile()
             val settings = appSettingsStore.state.value.copy(powerModeEnabled = target.powerEnabled,
                 powerConnectionMode = target.connectionMode, backgroundExecutionEnabled = target.backgroundExecution,
@@ -2073,6 +2125,7 @@ class ChatTaskRuntime @Inject constructor(
                     if (!turn.conciseVoiceReply) summarized else summarized.copy(
                         messages = summarized.messages + ChatRequestMessage("system", NativeVoiceReplyConstraint))
                 }
+                if (scheduling != null) return ScheduleTools.scope(rebuilt, scheduling.now)
                 val scopedBase = when {
                     revision -> base.copy(tools = emptyList(), toolChoice = null, parallelToolCalls = null, allowNativeSearch = false)
                     turn.metadata.answeredInput != null -> withoutInputTool(base)
@@ -2240,6 +2293,11 @@ class ChatTaskRuntime @Inject constructor(
                     if (turn.calendarDraft != null) updateTaskPhase(turn, DeviceTaskPhase.Planning)
                     content = response.content
                     reasoningContent = response.reasoningContent
+                    if (scheduling != null && response.errorMessage == null) {
+                        // Reject mixed batches (including commands) before dispatching any action.
+                        finishSchedule(scheduling, response.toolCalls.singleOrNull(), reasoningContent)
+                        return@runCatching
+                    }
                     if (!searchRejected && content.isBlank() && reasoningContent.isBlank() && response.toolCalls.isEmpty() &&
                         response.providerData == null && response.errorMessage?.let { request.nativeSearchRejected(provider, it) } == true) {
                         // Retry through the normal task budget, keeping the phone and workspace tools available.
@@ -2610,8 +2668,15 @@ class ChatTaskRuntime @Inject constructor(
         // While a local answer is available, wait to see whether the model selects it before showing its prose.
         val bufferAnswer = request.tools.any { it.name == WorkspaceToolDefinitions.AnswerCompatibility }
         val budgetOperationStarted = turn.budget?.snapshot()?.totalActiveMillis ?: 0L
+        val response = chatClient.budgetedStreamChat(request, provider, apiKey).flowOn(contextDispatcher)
         val snapshot = writer.collect(
-            chatClient.budgetedStreamChat(request, provider, apiKey).flowOn(contextDispatcher),
+            // Give the task the first request, then name it once even if there are many tool rounds.
+            if (turn.pendingTitle == null) response else response.onEach { delta ->
+                if (delta !is ChatDelta.Error) turn.pendingTitle?.let { fallback ->
+                    turn.pendingTitle = null
+                    queueAutomaticTitle(turn.conversationId, fallback, turn.activeTaskInstruction, request.model, provider, apiKey)
+                }
+            },
             onSnapshot = { value, persist ->
                 val visible = if (bufferAnswer || request.tools.isEmpty() &&
                     request.messages.any { it.role == "system" && it.content == ClarificationTool.TextGuidance } &&
@@ -2776,7 +2841,16 @@ class ChatTaskRuntime @Inject constructor(
                     errorDetail = "sequential_ui_required", actionOutcome = DeviceActionOutcome.NotDispatched)
             } else AutomationTimings.measure("tool.${call.name}") {
                 currentCoroutineContext().ensureActive()
-                if (call.name == WorkspaceToolDefinitions.AnswerCompatibility) {
+                if (call.name in ScheduleTools.names && turn.scheduling != null) {
+                    val reply = requireNotNull(turn.scheduling).execute(call) { title, preview ->
+                        awaitUserApproval(call.name, title, preview, deviceAction = false)
+                    }
+                    turn.scheduleReply = reply
+                    loopGuard.recordOutcome(!reply.error)
+                    ToolExecutionOutcome(reply.evidence(), errorDetail = reply.text.takeIf { reply.error },
+                        cancelled = reply.cancelled, actionOutcome = if (reply.changed) DeviceActionOutcome.TargetVerified
+                        else DeviceActionOutcome.NotDispatched)
+                } else if (call.name == WorkspaceToolDefinitions.AnswerCompatibility) {
                     val answer = if (calls.size == 1) answerWorkspaceCompatibility(call, turn)
                         else compatibilityAnswerUnavailable("compatibility_answer_requires_sole_call")
                     loopGuard.recordOutcome(answer.errorDetail == null)
@@ -2953,7 +3027,11 @@ class ChatTaskRuntime @Inject constructor(
                     turn.workspaceSearchGuard.recordProgress(workspacePath)
                 }
                 saveTurnMetadata(turn, turn.metadata.copy(pendingEffects = pending, effects = effects,
-                    goalStatus = if (verified) TaskGoalStatus.PartiallyVerified else turn.metadata.goalStatus,
+                    goalStatus = when {
+                        verified && call.name in ScheduleTools.names -> TaskGoalStatus.Verified
+                        verified -> TaskGoalStatus.PartiallyVerified
+                        else -> turn.metadata.goalStatus
+                    },
                     verifiedStepCount = turn.metadata.verifiedStepCount + if (verified) 1 else 0,
                     lastBudgetEvidenceRef = if (madeProgress) "$assistantId:$stepId" else turn.metadata.lastBudgetEvidenceRef,
                     informationProgress = information.progress,
@@ -4230,30 +4308,35 @@ class ChatTaskRuntime @Inject constructor(
         guardDeviceTask()
         val task = requireNotNull(turn.activeDeviceTask)
         return taskControl.withUserConfirmation(task) {
-            turn.deviceActionConfirmation?.complete(false)
-            val confirmation = CompletableDeferred<Boolean>()
-            turn.deviceActionConfirmation = confirmation
-            deviceActionConfirmations.update { it + (turn.conversationId to DeviceActionConfirmationUi(toolName, title, message)) }
-            updateTaskPhase(turn, DeviceTaskPhase.WaitingForUser)
-            try {
-                taskJournal?.state(turn.commandRunId, "WaitingForUser")
-                persistenceObserver.reached(TaskPersistenceBoundary.ConfirmationSaved)
-                confirmation.await().also {
-                    currentCoroutineContext().ensureActive()
-                    requireCurrentDeviceTarget(turn)
-                    if (it) persistenceObserver.reached(TaskPersistenceBoundary.ConfirmationAccepted)
-                }
-            } catch (cancelled: CancellationException) {
-                turn.currentToolKnownNotDispatched = true
-                throw cancelled
-            } finally {
-                withContext(NonCancellable) { taskJournal?.state(turn.commandRunId, "Running") }
-                if (turn.deviceActionConfirmation === confirmation) {
-                    turn.deviceActionConfirmation = null
-                    deviceActionConfirmations.update { it - turn.conversationId }
-                }
-                updateTaskPhase(turn, DeviceTaskPhase.Operating)
+            awaitUserApproval(toolName, title, message, deviceAction = true)
+        }
+    }
+
+    private suspend fun awaitUserApproval(toolName: String, title: String, message: String, deviceAction: Boolean): Boolean {
+        val turn = currentTurn()
+        turn.deviceActionConfirmation?.complete(false)
+        val confirmation = CompletableDeferred<Boolean>()
+        turn.deviceActionConfirmation = confirmation
+        deviceActionConfirmations.update { it + (turn.conversationId to DeviceActionConfirmationUi(toolName, title, message)) }
+        if (deviceAction) updateTaskPhase(turn, DeviceTaskPhase.WaitingForUser)
+        try {
+            taskJournal?.state(turn.commandRunId, "WaitingForUser")
+            persistenceObserver.reached(TaskPersistenceBoundary.ConfirmationSaved)
+            return confirmation.await().also {
+                currentCoroutineContext().ensureActive()
+                if (deviceAction) requireCurrentDeviceTarget(turn)
+                if (it) persistenceObserver.reached(TaskPersistenceBoundary.ConfirmationAccepted)
             }
+        } catch (cancelled: CancellationException) {
+            turn.currentToolKnownNotDispatched = true
+            throw cancelled
+        } finally {
+            withContext(NonCancellable) { taskJournal?.state(turn.commandRunId, "Running") }
+            if (turn.deviceActionConfirmation === confirmation) {
+                turn.deviceActionConfirmation = null
+                deviceActionConfirmations.update { it - turn.conversationId }
+            }
+            if (deviceAction) updateTaskPhase(turn, DeviceTaskPhase.Operating)
         }
     }
 
@@ -4381,6 +4464,40 @@ class ChatTaskRuntime @Inject constructor(
         } else {
             rawMessage.ifBlank { "Request failed" }
         }
+    }
+
+    private fun cancelAutomaticTitle(id: String) {
+        turns[id]?.pendingTitle = null
+        titleJobs.remove(id)?.cancel()
+        consumeTitleReveal(id)
+    }
+
+    private fun queueAutomaticTitle(
+        id: String, fallback: String, text: String, model: String, provider: ProviderConfig, apiKey: String?
+    ) {
+        val generator = titleGenerator ?: return
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val title = withContext(contextDispatcher) {
+                    generator.generate(text, id, model, provider, apiKey)
+                } ?: return@launch
+                if (title != fallback && chatRepository.replaceTitleIfUnchanged(id, fallback, title)) {
+                    // The drawer is normally closed while chatting. Keep only recent, unseen transitions.
+                    pendingTitleReveals.update { pending ->
+                        val recent = if (pending.size >= 12) pending - pending.keys.first() else pending
+                        recent + (id to TitleReveal(fallback, title))
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The first sentence is already visible. Naming must never fail a task.
+            } finally {
+                if (titleJobs[id] === currentCoroutineContext()[Job]) titleJobs.remove(id)
+            }
+        }
+        titleJobs[id] = job
+        job.start()
     }
 
     private fun invalidateMemoryUpdate() {
@@ -4664,6 +4781,9 @@ private class ConversationTurn(val conversationId: String, var activeTaskInstruc
     AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<ConversationTurn>
     val commandRunId = UUID.randomUUID().toString()
+    var pendingTitle: String? = null
+    var scheduling: ChatScheduleSession? = null
+    var scheduleReply: ScheduleReply? = null
     var isChinese = false
     var metadata = TaskRunMetadata(logicalTaskId = commandRunId)
     val metadataLock = Mutex()

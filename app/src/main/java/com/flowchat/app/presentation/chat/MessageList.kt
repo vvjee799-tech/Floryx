@@ -81,12 +81,13 @@ internal fun resolveKeyboardShrinkSnapIndex(
 internal fun MessageList(
     messages: List<Message>, assistantAvatarPath: String?, userAvatarPath: String?, showAvatars: Boolean,
     modifier: Modifier = Modifier, hasOlderMessages: Boolean = false, onLoadOlder: () -> Unit = {},
+    scheduleCards: @Composable (String) -> Unit = {},
     statusKey: Any? = null, statusContent: (@Composable () -> Unit)? = null
 ) {
     key(messages.firstOrNull()?.conversationId) {
         CompositionLocalProvider(LocalHistoryMarkdown provides remember { HistoryMarkdown() }) {
             ConversationMessageList(messages, assistantAvatarPath, userAvatarPath, showAvatars, modifier,
-                hasOlderMessages, onLoadOlder, statusKey, statusContent)
+                hasOlderMessages, onLoadOlder, scheduleCards, statusKey, statusContent)
         }
     }
 }
@@ -96,6 +97,7 @@ internal fun MessageList(
 private fun ConversationMessageList(
     messages: List<Message>, assistantAvatarPath: String?, userAvatarPath: String?, showAvatars: Boolean,
     modifier: Modifier, hasOlderMessages: Boolean, onLoadOlder: () -> Unit,
+    scheduleCards: @Composable (String) -> Unit,
     statusKey: Any?, statusContent: (@Composable () -> Unit)?
 ) {
     val listState = rememberLazyListState()
@@ -265,6 +267,9 @@ private fun ConversationMessageList(
                     )
                     entry.activity.isNotEmpty() -> ReplyActivity(entry)
                     else -> MessageBubble(entry.message, assistantAvatarPath, userAvatarPath, showAvatars, entry.reasoning)
+                }
+                if (entry.message.role == MessageRole.Assistant && entry.message.status == MessageStatus.Complete) {
+                    entry.message.executionContext?.let { scheduleCards(it) }
                 }
             }
             if (statusContent != null) item(key = "task-status") { statusContent() }

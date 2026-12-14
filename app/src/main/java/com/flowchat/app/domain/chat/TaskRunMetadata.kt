@@ -82,6 +82,7 @@ data class TaskRunMetadata(
 object TaskRecoveryGate {
     private val json = Json { ignoreUnknownKeys = true }
     private val readOnlyTools = setOf(
+        com.flowchat.app.domain.schedule.ScheduleTools.ListTasks,
         ClarificationTool.Name,
         "observe_screen", "wait_for_screen", "get_device_status", "get_device_time",
         "get_foreground_app", "get_app_usage_summary", "get_recent_app_activity", "web_search",

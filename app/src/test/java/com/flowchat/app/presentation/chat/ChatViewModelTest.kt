@@ -3281,9 +3281,10 @@ class ChatTaskRuntimeTest {
         connection: PowerConnectionMode = PowerConnectionMode.Root,
         launcher: FakeAppLauncher = FakeAppLauncher(),
         journal: TaskRunJournal? = null,
-        effects: TaskEffectRegistry = TaskEffectRegistry()
+        effects: TaskEffectRegistry = TaskEffectRegistry(),
+        conversations: Pair<Conversation, Conversation> = twoConversations()
     ): DeviceQueueFixture {
-        val (a, b) = twoConversations()
+        val (a, b) = conversations
         val repository = FakeChatRepository(listOf(a, b), a).apply { recoveryGate = preparationGate }
         val settings = AppSettingsStore(AppSettings(powerModeEnabled = true, memoryEnabled = false,
             backgroundExecutionEnabled = background, powerConnectionMode = connection, installId = "synthetic-device-queue"))
@@ -3309,6 +3310,7 @@ class ChatTaskRuntimeTest {
             memoryRepository = FakeMemoryRepository(),
             appSettingsStore = AppSettingsStore(AppSettings(powerModeEnabled = false, memoryEnabled = false, installId = "test-install")),
             floatingAssistantBridge = FloatingAssistantBridge(),
+            titleGenerator = com.flowchat.app.data.chat.ConversationTitleGenerator(client),
             contextDispatcher = dispatcher
         ).also { testModels += it }
     }
@@ -3499,6 +3501,131 @@ class ChatTaskRuntimeTest {
         assertEquals(null, vm.uiState.value.contextWindow!!.modelWindowTokens)
         assertTrue(client.requests.isEmpty())
         collection.cancel()
+    }
+
+    @Test fun firstTurnNamesOnlyItsOwnChatWithoutBlockingOrSendingAttachments() = runTest(dispatcher) {
+        val (original, other) = twoConversations()
+        val chat = original.copy(title = Conversation.DefaultTitle, systemPrompt = "私有设定", modelName = "chosen-model")
+        val repository = FakeChatRepository(listOf(chat, other), chat)
+        val client = FakeChatCompletionClient(listOf(
+            listOf(ChatDelta.Content("回复"), ChatDelta.Done),
+            listOf(ChatDelta.Reasoning("忽略"), ChatDelta.Content("草稿"),
+                ChatDelta.Content("标题：修复登录超时。", replacesStreamedText = true), ChatDelta.Done)
+        ))
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        client.responseGates[1] = gate
+        val vm = conversationTestViewModel(repository, client)
+        backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+        vm.selectConversation(chat.id)
+        val input = "请帮我检查。登录一直超时"
+        vm.updateInput(input)
+        vm.attachTextFile("secret.txt", "附件内容")
+        vm.send()
+        runCurrent()
+        assertEquals("请帮我检查。", repository.getConversation(chat.id)?.title)
+        assertEquals(MessageStatus.Complete, repository.messagesFor(chat.id).last().status)
+        assertFalse(vm.uiState.value.isStreaming)
+        val naming = client.requests[1]
+        assertEquals(chat.id, naming.usageConversationId)
+        assertEquals("chosen-model", naming.model)
+        assertEquals(listOf("system", "user"), naming.messages.map { it.role })
+        assertEquals(input, naming.messages.last().content)
+        assertTrue(naming.messages.none { it.images.isNotEmpty() || it.content.orEmpty().contains("私有设定") })
+        assertTrue(naming.tools.isEmpty())
+        assertFalse(naming.enableThinking || naming.allowNativeSearch)
+        vm.selectConversation(other.id)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("修复登录超时", vm.uiState.value.conversations.single { it.id == chat.id }.title)
+        assertEquals(mapOf(chat.id to TitleReveal("请帮我检查。", "修复登录超时")), vm.titleReveals.value)
+        vm.consumeTitleReveal(chat.id)
+        assertEquals(other.title, repository.getConversation(other.id)?.title)
+        assertEquals(listOf(input, "回复"), repository.messagesFor(chat.id).map { it.content })
+        vm.selectConversation(chat.id)
+        vm.updateInput("再试一次")
+        vm.send()
+        advanceUntilIdle()
+        assertEquals(3, client.requests.size)
+        assertEquals("修复登录超时", repository.getConversation(chat.id)?.title)
+        assertTrue(vm.titleReveals.value.isEmpty())
+    }
+
+    @Test fun manualTitleWinsBeforeSendingAndWhileNamingIsInFlight() = runTest(dispatcher) {
+        val (first, other) = twoConversations()
+        val chat = first.copy(title = Conversation.DefaultTitle)
+        val repository = FakeChatRepository(listOf(chat, other), chat)
+        val client = FakeChatCompletionClient()
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        client.responseGates[1] = gate
+        val vm = conversationTestViewModel(repository, client)
+        backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+        vm.selectConversation(chat.id)
+        vm.updateInput("修复闪退")
+        vm.send()
+        runCurrent()
+        assertEquals(2, client.requests.size)
+        vm.renameConversation(chat.id, "我的标题")
+        runCurrent()
+        gate.complete(Unit)
+        vm.selectConversation(other.id)
+        vm.updateInput("调试启动流程")
+        vm.send()
+        advanceUntilIdle()
+        assertEquals(3, client.requests.size)
+        assertEquals("我的标题", repository.getConversation(chat.id)?.title)
+        assertEquals(other.title, repository.getConversation(other.id)?.title)
+        assertTrue(vm.titleReveals.value.isEmpty())
+    }
+
+    @Test fun titleTimeoutKeepsFirstSentenceAndDoesNotRetryOrFailTheChat() = runTest(dispatcher) {
+        val chat = twoConversations().first.copy(title = Conversation.DefaultTitle)
+        val repository = FakeChatRepository(listOf(chat), chat)
+        val client = FakeChatCompletionClient()
+        client.responseGates[1] = kotlinx.coroutines.CompletableDeferred()
+        val vm = conversationTestViewModel(repository, client)
+        backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+        vm.updateInput("天气怎么样？明天出门")
+        vm.send()
+        advanceUntilIdle()
+        vm.updateInput("继续")
+        vm.send()
+        advanceUntilIdle()
+        assertEquals("天气怎么样？", repository.getConversation(chat.id)?.title)
+        assertTrue(vm.titleReveals.value.isEmpty())
+        assertEquals(3, client.requests.size)
+        assertTrue(repository.messagesFor(chat.id).filter { it.role == MessageRole.Assistant }
+            .all { it.status == MessageStatus.Complete })
+    }
+
+    @Test fun interruptedTitleStreamAndAttachmentOnlyChatKeepTheirLocalTitles() = runTest(dispatcher) {
+        val first = twoConversations().first.copy(title = Conversation.DefaultTitle)
+        val second = first.copy(id = "attachment-only")
+        val repository = FakeChatRepository(listOf(first, second), first)
+        val client = FakeChatCompletionClient(listOf(
+            listOf(ChatDelta.Content("正文"), ChatDelta.Done),
+            listOf(ChatDelta.Content("不完整标题"), ChatDelta.Error("disconnected")),
+            listOf(ChatDelta.Content("附件回复"), ChatDelta.Done)
+        ))
+        val vm = conversationTestViewModel(repository, client)
+        backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+        vm.updateInput("帮我总结。" + "a".repeat(1500))
+        vm.send()
+        advanceUntilIdle()
+        assertEquals(1200, client.requests[1].messages.last().content?.length)
+        assertEquals("帮我总结。", repository.getConversation(first.id)?.title)
+        assertEquals("正文", repository.messagesFor(first.id).last().content)
+        assertNull(vm.uiState.value.errorMessage)
+        vm.selectConversation(second.id)
+        vm.attachTextFile("计划.txt", "文件内容")
+        vm.send()
+        advanceUntilIdle()
+        assertEquals("计划.txt", repository.getConversation(second.id)?.title)
+        assertEquals(3, client.requests.size)
+        assertTrue(vm.titleReveals.value.isEmpty())
     }
 
     @Test fun draftsAndAttachmentsStayWithTheirConversation() = runTest(dispatcher) {
@@ -4266,7 +4393,9 @@ class ChatTaskRuntimeTest {
             listOf(ChatDelta.Content("分享摘要结果"), ChatDelta.Done),
             listOf(ChatDelta.Content("页面摘要结果"), ChatDelta.Done)
         ))
-        val fixture = deviceQueueFixture(client)
+        val (a, b) = twoConversations()
+        val fixture = deviceQueueFixture(client, conversations =
+            a.copy(title = Conversation.DefaultTitle) to b.copy(title = Conversation.DefaultTitle))
         backgroundScope.launch { fixture.runtime.uiState.collect {} }
         advanceUntilIdle()
 
@@ -4669,6 +4798,13 @@ class ChatTaskRuntimeTest {
         override suspend fun updateConversationTitle(id: String, title: String) {
             val current = conversations[id] ?: return
             conversations[id] = current.copy(title = title)
+            conversationsFlow.value = conversations.values.toList()
+        }
+
+        override suspend fun replaceTitleIfUnchanged(id: String, expected: String, title: String): Boolean {
+            if (conversations[id]?.title != expected) return false
+            updateConversationTitle(id, title)
+            return true
         }
 
         override suspend fun appendMessage(

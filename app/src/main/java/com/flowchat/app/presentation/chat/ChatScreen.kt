@@ -69,6 +69,7 @@ import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Folder
+import com.flowchat.app.presentation.common.ScheduleIcon
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material.icons.outlined.Terminal
@@ -290,7 +291,10 @@ fun ChatScreen(
     onAppAppearanceChange: (AppAppearance) -> Unit,
     viewModel: ChatViewModel = hiltViewModel(),
     onOpenWorkspace: () -> Unit = {},
-    onOpenTerminal: () -> Unit = {}
+    onOpenTerminal: () -> Unit = {},
+    onOpenSchedules: () -> Unit = {},
+    scheduleCards: @Composable (String) -> Unit = {},
+    nextSchedule: String? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val newChatNeedsModel by viewModel.newChatNeedsModel.collectAsStateWithLifecycle()
@@ -403,8 +407,12 @@ fun ChatScreen(
                 val activeModelLabel = state.currentConversation?.modelName?.takeIf { it.isNotBlank() }
                 BoxWithConstraints(drawerContentModifier) {
                     val compactDrawerHeight = maxHeight < 480.dp
+                    val titleReveals by viewModel.titleReveals.collectAsStateWithLifecycle()
                     ConversationHistory(
                         conversations = state.conversations,
+                        titleReveals = titleReveals,
+                        drawerOpen = drawerState.isOpen,
+                        onTitleRevealed = viewModel::consumeTitleReveal,
                         runningIds = state.runningConversationIds,
                         currentId = state.currentConversation?.id,
                         onSelect = { id -> viewModel.selectConversation(id); scope.launch { drawerState.close() } },
@@ -502,6 +510,13 @@ fun ChatScreen(
                                 }
                             }
                             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)) {
+                                DrawerNavRow(
+                                    icon = ScheduleIcon,
+                                    label = stringResource(R.string.schedule_title),
+                                    trailing = nextSchedule,
+                                    testTag = "drawer-nav-schedules",
+                                    onClick = { scope.launch { drawerState.close(); onOpenSchedules() } }
+                                )
                                 DrawerNavRow(
                                     icon = Icons.Outlined.Folder,
                                     label = stringResource(R.string.workspace_title),
@@ -699,7 +714,7 @@ fun ChatScreen(
                 } else {
                     MessageList(messages = state.messages, assistantAvatarPath = state.currentConversation?.assistantAvatarPath,
                         userAvatarPath = userAvatarPath, showAvatars = state.currentConversation?.showAvatars == true,
-                        modifier = Modifier.weight(1f), hasOlderMessages = state.hasOlderMessages, onLoadOlder = loadOlderMessages)
+                        scheduleCards = scheduleCards, modifier = Modifier.weight(1f), hasOlderMessages = state.hasOlderMessages, onLoadOlder = loadOlderMessages)
                 }
             }
         }
@@ -1222,11 +1237,12 @@ private fun DeviceActionConfirmationDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val scheduling = confirmation.toolName in com.flowchat.app.domain.schedule.ScheduleTools.names
     val systemCommand = confirmation.toolName == TerminalToolDefinitions.Run
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (systemCommand) stringResource(R.string.terminal_system_approval_title) else stringResource(R.string.force_stop_confirmation_title, confirmation.title)) },
-        text = { Text(if (systemCommand) stringResource(R.string.terminal_system_approval_message, confirmation.title, confirmation.message)
+        title = { Text(if (scheduling) confirmation.title else if (systemCommand) stringResource(R.string.terminal_system_approval_title) else stringResource(R.string.force_stop_confirmation_title, confirmation.title)) },
+        text = { Text(if (scheduling) confirmation.message else if (systemCommand) stringResource(R.string.terminal_system_approval_message, confirmation.title, confirmation.message)
             else stringResource(R.string.force_stop_confirmation_message, confirmation.title),
             modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) },
         confirmButton = {
@@ -3764,7 +3780,7 @@ private const val UserProfileAvatarKey = "avatar_path"
 
 @Composable
 internal fun Conversation.displayTitle(): String {
-    return if (title == "New chat") stringResource(R.string.default_conversation_title) else title
+    return if (title == Conversation.DefaultTitle) stringResource(R.string.default_conversation_title) else title
 }
 
 @Composable

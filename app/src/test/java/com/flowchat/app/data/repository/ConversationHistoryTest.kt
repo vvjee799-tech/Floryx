@@ -52,6 +52,23 @@ class ConversationHistoryTest {
         assertFalse(reopened.getConversation(a.id)!!.isArchived)
     }
 
+    @Test fun automaticTitleIsSearchableWithoutReorderingOrOverwritingRenames() = runTest {
+        val chat = repository.createConversation("p", "local")
+        assertTrue(repository.replaceTitleIfUnchanged(chat.id, Conversation.DefaultTitle, "原句"))
+        val other = repository.createConversation("p", "local")
+        database.conversationDao().touch(other.id, chat.updatedAt + 1)
+        assertTrue(repository.replaceTitleIfUnchanged(chat.id, "原句", "分析销售趋势"))
+        assertEquals(chat.updatedAt, repository.getConversation(chat.id)?.updatedAt)
+        assertEquals(other.id, repository.observeConversations().first().first().id)
+        assertEquals(setOf(chat.id), repository.searchConversationIds("销售趋势").first())
+        repository.updateConversationTitle(chat.id, "手动命名")
+        assertFalse(repository.replaceTitleIfUnchanged(chat.id, "分析销售趋势", "迟到的标题"))
+        assertEquals("手动命名", repository.getConversation(chat.id)?.title)
+        repository.deleteConversation(chat.id)
+        assertFalse(repository.replaceTitleIfUnchanged(chat.id, "手动命名", "已删除"))
+        assertNull(repository.getConversation(chat.id))
+    }
+
     @Test fun pagesAreBoundedStableAndNeverDiscardModelHistory() = runTest {
         val chat = repository.createConversation("p", "local")
         repeat(205) { index -> repository.appendMessage(chat.id, MessageRole.User, "message-$index", MessageStatus.Sent, "local") }

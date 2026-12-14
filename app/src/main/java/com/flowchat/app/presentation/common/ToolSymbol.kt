@@ -43,6 +43,7 @@ internal enum class ToolSymbol(val motion: ToolMotion, val vector: () -> ImageVe
     Back(ToolMotion.Return, { Icons.AutoMirrored.Outlined.ArrowBack }),
     Home(ToolMotion.Lift, { Icons.Outlined.Home }),
     Device(ToolMotion.Scan, { Icons.Outlined.Smartphone }),
+    Scheduled(ToolMotion.Pulse, { ScheduleIcon }),
     Time(ToolMotion.Turn, { Icons.Outlined.Schedule }),
     Brightness(ToolMotion.Turn, { Icons.Outlined.WbSunny }),
     Volume(ToolMotion.Pulse, { Icons.AutoMirrored.Outlined.VolumeUp }),
@@ -86,6 +87,7 @@ internal fun toolSymbol(toolName: String): ToolSymbol = when (toolName.substring
     Agent.PressBackToolName -> ToolSymbol.Back
     Agent.PressHomeToolName -> ToolSymbol.Home
     Agent.DeviceStatusToolName, Agent.ForegroundAppToolName -> ToolSymbol.Device
+    in com.flowchat.app.domain.schedule.ScheduleTools.names -> ToolSymbol.Scheduled
     Agent.DeviceTimeToolName -> ToolSymbol.Time
     Agent.SetBrightnessToolName -> ToolSymbol.Brightness
     Agent.SetMediaVolumeToolName -> ToolSymbol.Volume

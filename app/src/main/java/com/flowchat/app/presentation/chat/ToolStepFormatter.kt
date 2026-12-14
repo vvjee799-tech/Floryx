@@ -174,6 +174,9 @@ internal object ToolStepFormatter {
         AgentToolDefinitions.AppUsageSummaryToolName -> phraseZh(status, "查看应用使用情况")
         AgentToolDefinitions.RecentAppActivityToolName -> phraseZh(status, "查看最近应用活动")
         AgentToolDefinitions.DeviceStatusToolName -> phraseZh(status, "查看设备状态")
+        com.flowchat.app.domain.schedule.ScheduleTools.Create -> phraseZh(status, "创建定时任务")
+        com.flowchat.app.domain.schedule.ScheduleTools.ListTasks -> phraseZh(status, "查看定时任务")
+        com.flowchat.app.domain.schedule.ScheduleTools.Manage -> phraseZh(status, "管理定时任务")
         AgentToolDefinitions.DeviceTimeToolName -> phraseZh(status, "查看当前时间")
         AgentToolDefinitions.ForegroundAppToolName -> phraseZh(status, "查看当前应用")
         AgentToolDefinitions.SetBrightnessToolName -> {
@@ -228,6 +231,9 @@ internal object ToolStepFormatter {
         status: ToolStepStatus,
         context: ToolFormatContext
     ): String = when (baseName) {
+        com.flowchat.app.domain.schedule.ScheduleTools.Create -> phraseEn(status, "creating a scheduled task", "create a scheduled task")
+        com.flowchat.app.domain.schedule.ScheduleTools.ListTasks -> phraseEn(status, "listing scheduled tasks", "list scheduled tasks")
+        com.flowchat.app.domain.schedule.ScheduleTools.Manage -> phraseEn(status, "managing a scheduled task", "manage a scheduled task")
         AgentToolDefinitions.OpenAppToolName -> {
             val label = (if (status == ToolStepStatus.Success) context.resolvedAppLabel else null)
                 ?: args.string("app_name")

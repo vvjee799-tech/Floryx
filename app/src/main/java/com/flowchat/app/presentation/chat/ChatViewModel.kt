@@ -15,6 +15,8 @@ class ChatViewModel @Inject constructor(internal val runtime: ChatTaskRuntime) :
     val usageRecords get() = runtime.usageRecords
     val terminalState get() = runtime.terminalState
     val uiState get() = runtime.uiState
+    internal val titleReveals get() = runtime.titleReveals
+    internal fun consumeTitleReveal(id: String) = runtime.consumeTitleReveal(id)
     val workspaceState get() = runtime.workspaceState
     val balanceState get() = runtime.balanceState
     val newChatNeedsModel get() = runtime.newChatNeedsModel

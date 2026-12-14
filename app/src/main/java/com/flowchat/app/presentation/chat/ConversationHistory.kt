@@ -8,6 +8,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -52,7 +53,10 @@ internal fun ConversationHistory(
     footer: @Composable () -> Unit = {},
     searchQuery: String = "",
     overlayFooter: Boolean = false,
-    runningIds: Set<String> = emptySet()
+    runningIds: Set<String> = emptySet(),
+    titleReveals: Map<String, TitleReveal> = emptyMap(),
+    drawerOpen: Boolean = true,
+    onTitleRevealed: (String) -> Unit = {}
 ) {
     var archived by rememberSaveable { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<Conversation?>(null) }
@@ -113,12 +117,20 @@ internal fun ConversationHistory(
             PaddingValues(vertical = 4.dp)
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = listContentPadding) {
+            val listState = rememberLazyListState()
+            LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = listContentPadding) {
                 if (scrollHeaderAndFooter) item(key = "drawer-header") { Column { historyHeader() } }
                 items(visible, key = { it.id }) { conversation ->
+                    val reveal = titleReveals[conversation.id]?.takeIf { it.title == conversation.title }
+                    val inView by remember(listState, conversation.id) {
+                        derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == conversation.id } }
+                    }
                     Box(Modifier.padding(horizontal = 12.dp, vertical = 1.dp)) {
                         HistoryRow(
                             conversation = conversation,
+                            reveal = reveal,
+                            playReveal = reveal != null && drawerOpen && inView,
+                            onRevealed = { onTitleRevealed(conversation.id) },
                             active = conversation.id == currentId,
                             running = conversation.id in runningIds,
                             onSelect = { onSelect(conversation.id) },
@@ -168,6 +180,9 @@ internal fun ConversationHistory(
 @Composable
 private fun HistoryRow(
     conversation: Conversation,
+    reveal: TitleReveal?,
+    playReveal: Boolean,
+    onRevealed: () -> Unit,
     active: Boolean,
     running: Boolean,
     onSelect: () -> Unit,
@@ -191,14 +206,14 @@ private fun HistoryRow(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            conversation.displayTitle(),
+        HistoryTitle(
+            title = conversation.displayTitle(),
+            reveal = reveal,
+            play = playReveal,
+            onRevealed = onRevealed,
             style = MaterialTheme.typography.bodyMedium.copy(
                 fontWeight = if (active) FontWeight.Medium else FontWeight.Normal
             ),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         if (running) {
