@@ -1,7 +1,7 @@
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/floryx-title-dark-v2.svg" />
-    <img src="docs/assets/floryx-title-v2.svg" alt="Floryx" width="440" />
+    <img src="docs/assets/floryx-title-v2.svg" alt="Floryx" width="100%" />
   </picture>
 
   <p>Android 端侧多模态 AI 执行客户端，集成多协议模型推理、屏幕视觉与无障碍操控、用户态 Alpine Linux 及 SAF 文件工作区。</p>
@@ -39,11 +39,60 @@ Floryx (`com.floryx.app`) 将模型协议接入、屏幕感知与设备交互、
 | 多入口与任务调度 | 主界面、悬浮窗、系统助手、分享与周期定时任务 | Jetpack Compose + Material 3；Android 12+ 精确闹钟；最近 200 条运行记录与重启恢复 |
 
 <details>
-<summary>界面交互演示 (GIF)</summary>
+<summary>界面交互演示 (功能 01 - 08)</summary>
 
-<p align="center">
-  <img src="docs/assets/floryx-demo.gif" alt="Floryx 交互演示" width="720" />
-</p>
+以下动图基于 Floryx v1.3.0 原生界面录制与截图剪辑，对话内容为演示数据。
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>01 · 模型与服务商</strong><br />
+      选择预设服务商或接入自定义 OpenAI 兼容接口。<br /><br />
+      <img src="docs/assets/floryx-features/floryx-01-providers.gif" alt="01 模型与服务商" width="100%" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>02 · 日常对话</strong><br />
+      从侧栏新建会话并进行多轮文本对话。<br /><br />
+      <img src="docs/assets/floryx-features/floryx-02-chat.gif" alt="02 日常对话" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>03 · 分步问答</strong><br />
+      通过结构化澄清问答面板选择选项并生成结果。<br /><br />
+      <img src="docs/assets/floryx-features/floryx-03-clarification.gif" alt="03 分步问答" width="100%" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>04 · 会话预设</strong><br />
+      保存常用会话参数并在新会话中直接复用。<br /><br />
+      <img src="docs/assets/floryx-features/floryx-04-presets.gif" alt="04 会话预设" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>05 · 命令行环境</strong><br />
+      查看内置 Alpine Linux 终端与 AI 命令开关。<br /><br />
+      <img src="docs/assets/floryx-features/floryx-05-command.gif" alt="05 命令行环境" width="100%" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>06 · 文件工作区</strong><br />
+      通过 SAF 授权并绑定手机本地文件夹。<br /><br />
+      <img src="docs/assets/floryx-features/floryx-06-workspace.gif" alt="06 文件工作区" width="100%" />
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <strong>07 · 悬浮助手</strong><br />
+      开启悬浮入口并展开跨应用助手面板。<br /><br />
+      <img src="docs/assets/floryx-features/floryx-07-floating.gif" alt="07 悬浮助手" width="100%" />
+    </td>
+    <td width="50%" valign="top">
+      <strong>08 · 个性化</strong><br />
+      切换浅色、深色、跟随系统与界面语言。<br /><br />
+      <img src="docs/assets/floryx-features/floryx-08-appearance.gif" alt="08 个性化" width="100%" />
+    </td>
+  </tr>
+</table>
 
 </details>
 
