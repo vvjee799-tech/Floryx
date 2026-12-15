@@ -172,7 +172,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -3332,12 +3331,14 @@ internal fun ConversationSettingsScreen(
 ) {
     val context = LocalContext.current
     var assistantName by rememberSaveable(conversation.id) { mutableStateOf(conversation.assistantName) }
-    var assistantAvatarPath by rememberSaveable(conversation.id) { mutableStateOf(conversation.assistantAvatarPath) }
+    val avatar = key(conversation.id) {
+        rememberSaveable(saver = AvatarLoadState.Saver) { AvatarLoadState(conversation.assistantAvatarPath) }
+    }
+    val assistantAvatarPath by avatar.path
     var showAvatars by rememberSaveable(conversation.id) { mutableStateOf(conversation.showAvatars) }
     var prompt by rememberSaveable(conversation.id) { mutableStateOf(conversation.systemPrompt) }
     var maxTokens by rememberSaveable(conversation.id) { mutableStateOf(conversation.maxTokens) }
     var selectedPresetId by rememberSaveable(conversation.id) { mutableStateOf(conversation.presetId) }
-    var avatarEditedSincePreset by rememberSaveable(conversation.id) { mutableStateOf(false) }
     var editingName by rememberSaveable { mutableStateOf(false) }
     var editingPrompt by rememberSaveable { mutableStateOf(false) }
     var editingLimit by rememberSaveable { mutableStateOf(false) }
@@ -3346,10 +3347,8 @@ internal fun ConversationSettingsScreen(
     var manageMode by rememberSaveable { mutableStateOf(false) }
     var pendingDeletePreset by remember { mutableStateOf<Pair<com.flowchat.app.domain.model.ConversationPreset, Boolean>?>(null) }
     var confirmBack by rememberSaveable { mutableStateOf(false) }
-    var avatarLoading by remember { mutableStateOf(false) }
-    var avatarFailed by remember { mutableStateOf(false) }
-    var presetLoadVersion by remember { mutableIntStateOf(0) }
-    val settingsScope = rememberCoroutineScope()
+    val avatarLoading = avatar.loading
+    val settingsScope = key(conversation.id) { rememberCoroutineScope() }
     val settingsScroll = rememberScrollState()
     val activePreset = presets.firstOrNull { it.id == selectedPresetId }
     val changed = assistantName != conversation.assistantName || assistantAvatarPath != conversation.assistantAvatarPath ||
@@ -3357,7 +3356,7 @@ internal fun ConversationSettingsScreen(
         maxTokens != conversation.maxTokens || selectedPresetId != conversation.presetId
     val hasCustomSettings = assistantName.isNotBlank() || assistantAvatarPath != null ||
         showAvatars || prompt.isNotBlank() || maxTokens != null || activePreset != null
-    val matchesActivePreset = activePreset != null && !avatarEditedSincePreset &&
+    val matchesActivePreset = activePreset != null && !avatar.editedSincePreset &&
         assistantName == activePreset.assistantName && showAvatars == activePreset.showAvatars &&
         prompt == activePreset.systemPrompt && maxTokens == activePreset.maxTokens
     val commitSave = {
@@ -3367,18 +3366,13 @@ internal fun ConversationSettingsScreen(
     val save = {
         if (matchesActivePreset) commitSave() else showSaveChoice = true
     }
-    val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) settingsScope.launch {
-            avatarLoading = true
-            avatarFailed = false
-            val path = withContext(Dispatchers.IO) { copyAssistantAvatarToPrivateFile(context, conversation.id, uri) }
-            if (path != null) {
-                assistantAvatarPath = path
-                avatarEditedSincePreset = true
-            } else {
-                avatarFailed = true
+    val avatarPicker = key(conversation.id) {
+        rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+            val request = avatar.pickerResult(uri != null)
+            if (uri != null && request != null) settingsScope.launch {
+                val path = withContext(Dispatchers.IO) { copyAssistantAvatarToPrivateFile(context, conversation.id, uri) }
+                avatar.finish(request, path)
             }
-            avatarLoading = false
         }
     }
     if (editingPrompt) {
@@ -3401,41 +3395,26 @@ internal fun ConversationSettingsScreen(
                 manageMode = manageMode,
                 onToggleManageMode = { manageMode = !manageMode },
                 onSelectDefault = {
-                    presetLoadVersion++
+                    avatar.selectPreset(hasAvatar = false)
                     selectedPresetId = null
-                    avatarEditedSincePreset = false
                     assistantName = ""
-                    assistantAvatarPath = null
                     showAvatars = false
                     prompt = ""
                     maxTokens = null
-                    avatarLoading = false
-                    avatarFailed = false
                 },
                 onSelectPreset = { preset ->
-                    val token = ++presetLoadVersion
                     selectedPresetId = preset.id
-                    avatarEditedSincePreset = false
                     assistantName = preset.assistantName
                     showAvatars = preset.showAvatars
                     prompt = preset.systemPrompt
                     maxTokens = preset.maxTokens
-                    avatarFailed = false
                     val sourceAvatar = preset.assistantAvatarPath
-                    if (sourceAvatar.isNullOrBlank()) {
-                        assistantAvatarPath = null
-                        avatarLoading = false
-                    } else {
-                        settingsScope.launch {
-                            avatarLoading = true
-                            val copiedPath = withContext(Dispatchers.IO) {
-                                copyPresetAvatarToConversationFile(context, conversation.id, sourceAvatar)
-                            }
-                            if (presetLoadVersion == token) {
-                                assistantAvatarPath = copiedPath
-                                avatarLoading = false
-                            }
+                    val request = avatar.selectPreset(hasAvatar = !sourceAvatar.isNullOrBlank())
+                    if (request != null) settingsScope.launch {
+                        val copiedPath = withContext(Dispatchers.IO) {
+                            copyPresetAvatarToConversationFile(context, conversation.id, sourceAvatar)
                         }
+                        avatar.finish(request, copiedPath)
                     }
                 },
                 onSetDefaultPreset = onSetDefaultPreset,
@@ -3448,7 +3427,7 @@ internal fun ConversationSettingsScreen(
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 EditableAvatar(assistantAvatarPath, assistant = true, enabled = !avatarLoading,
-                    onClick = { avatarPicker.launch("image/*") }, tag = "assistant")
+                    onClick = { avatar.openPicker(); avatarPicker.launch("image/*") }, tag = "assistant")
                 val assistantLabel = stringResource(R.string.assistant_name)
                 EditableName(assistantName.ifBlank { assistantLabel }, assistantLabel, "assistant_name", Modifier.weight(1f)) {
                     editingName = true
@@ -3458,7 +3437,7 @@ internal fun ConversationSettingsScreen(
                 }
             }
             if (avatarLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (avatarFailed) Text(stringResource(R.string.avatar_update_failed), color = MaterialTheme.colorScheme.error,
+            if (avatar.failed) Text(stringResource(R.string.avatar_update_failed), color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             val showAvatarsInteraction = remember { MutableInteractionSource() }
@@ -3515,7 +3494,7 @@ internal fun ConversationSettingsScreen(
             showSavePreset = false
             val targetPresetId = updatePresetId ?: java.util.UUID.randomUUID().toString()
             selectedPresetId = targetPresetId
-            avatarEditedSincePreset = false
+            avatar.editedSincePreset = false
             onSavePreset(presetName, assistantName, assistantAvatarPath, showAvatars, prompt, maxTokens, updatePresetId, targetPresetId)
             onPersistPresetId(targetPresetId)
             onSave(assistantName, assistantAvatarPath, showAvatars, prompt, conversation.temperature, conversation.topP, maxTokens)

@@ -17,6 +17,46 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenImageEncoderTest {
+    @Test fun fragmentedWritesAcceptExactlyTheLimitAndRejectOneMoreByte() {
+        val bytes = ByteArray(ScreenImageEncoder.MaxBytes) { it.toByte() }
+        ScreenshotOutputStream().use { output ->
+            output.write(bytes[0].toInt())
+            output.write(bytes, 1, 16543)
+            output.write(bytes, 16544, bytes.size - 16544)
+            assertArrayEquals(bytes, output.result(compressed = true))
+            output.write(42)
+            output.write(bytes, 0, 12)
+            assertNull(output.result(compressed = true))
+        }
+    }
+
+    @Test fun oversizedChunkNeverReturnsATruncatedImageOrMasksCodecFailure() {
+        ScreenshotOutputStream().use { output ->
+            output.write(ByteArray(ScreenImageEncoder.MaxBytes + 1))
+            output.write(42)
+            assertNull(output.result(compressed = true))
+            assertThrows(IllegalStateException::class.java) { output.result(compressed = false) }
+        }
+    }
+
+    @Test fun oversizedLosslessCaptureFallsBackToDecodableFullSizeJpeg() {
+        val random = java.util.Random(42)
+        val pixels = IntArray(1440 * 1200) { random.nextInt() or Color.BLACK }
+        val source = Bitmap.createBitmap(pixels, 1440, 1200, Bitmap.Config.ARGB_8888)
+        try {
+            val frame = ScreenImageEncoder.encode(source, "noise", 1)
+            assertEquals("image/jpeg", frame.image.mimeType)
+            val bytes = Base64.getDecoder().decode(frame.image.base64)
+            assertTrue(bytes.size <= ScreenImageEncoder.MaxBytes)
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            try {
+                assertEquals(source.width, decoded.width)
+                assertEquals(source.height, decoded.height)
+                assertFalse(source.isRecycled)
+            } finally { decoded.recycle() }
+        } finally { source.recycle() }
+    }
+
     @Test fun screenshotEncodingPreservesRealPixelsAndLimitsDimensionsAndBytes() {
         val source = Bitmap.createBitmap(1440, 2560, Bitmap.Config.ARGB_8888)
         Canvas(source).drawColor(Color.RED)

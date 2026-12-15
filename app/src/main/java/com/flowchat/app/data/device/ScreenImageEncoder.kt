@@ -9,7 +9,7 @@ import com.flowchat.app.domain.device.DeviceScreenImage
 import com.flowchat.app.domain.device.ScreenImageRegion
 import com.flowchat.app.domain.device.ScreenPixelBuffer
 import com.flowchat.app.domain.model.ChatImage
-import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.util.Base64
 
 internal object ScreenImageEncoder {
@@ -32,11 +32,10 @@ internal object ScreenImageEncoder {
                 }
                 // Keep text and fine strokes lossless whenever the payload budget permits.
                 for ((format, quality) in listOf(Bitmap.CompressFormat.PNG to 100, Bitmap.CompressFormat.JPEG to 95, Bitmap.CompressFormat.JPEG to 85)) {
-                    val encoded = ByteArrayOutputStream().use { output ->
-                        check(bitmap.compress(format, quality, output)) { "Screenshot encoding failed." }
-                        output.toByteArray()
-                    }
-                    if (encoded.size <= MaxBytes) return DeviceScreenImage(
+                    val encoded = ScreenshotOutputStream().use { output ->
+                        output.result(bitmap.compress(format, quality, output))
+                    } ?: continue
+                    return DeviceScreenImage(
                         ChatImage(if (format == Bitmap.CompressFormat.PNG) "image/png" else "image/jpeg", Base64.getEncoder().encodeToString(encoded)),
                         screenId, width, height, capturedAt, source.width, source.height, region,
                         visualKey = ScreenImageMatcher.fingerprint(bitmap),
@@ -50,6 +49,41 @@ internal object ScreenImageEncoder {
             scale *= .75f
         }
         throw ScreenCaptureFailure("screen_image_too_large")
+    }
+}
+
+// Android codecs can swallow stream exceptions. On overflow discard the entire attempt
+// and accept subsequent writes without allocating, so the next codec can try normally.
+internal class ScreenshotOutputStream : OutputStream() {
+    private var buffer: ByteArray? = ByteArray(16 * 1024)
+    private var size = 0
+
+    override fun write(value: Int) {
+        val target = reserve(1) ?: return
+        target[size++] = value.toByte()
+    }
+
+    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+        if (offset < 0 || length < 0 || offset > bytes.size - length) throw IndexOutOfBoundsException()
+        val target = reserve(length) ?: return
+        bytes.copyInto(target, size, offset, offset + length)
+        size += length
+    }
+
+    private fun reserve(length: Int): ByteArray? {
+        val current = buffer ?: return null
+        if (length > ScreenImageEncoder.MaxBytes - size) {
+            buffer = null
+            return null
+        }
+        if (size + length <= current.size) return current
+        val capacity = maxOf(current.size * 2, size + length).coerceAtMost(ScreenImageEncoder.MaxBytes)
+        return current.copyOf(capacity).also { buffer = it }
+    }
+
+    fun result(compressed: Boolean): ByteArray? {
+        check(compressed) { "Screenshot encoding failed." }
+        return buffer?.copyOf(size)
     }
 }
 
