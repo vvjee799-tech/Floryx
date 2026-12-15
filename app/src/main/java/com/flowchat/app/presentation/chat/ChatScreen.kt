@@ -3530,8 +3530,12 @@ internal fun ConversationSettingsScreen(
             )
         }
     }
-    if (confirmBack) UnsavedSettingsDialog(onSave = commitSave,
-        onDiscard = { confirmBack = false; onDismiss() }, onKeepEditing = { confirmBack = false })
+    if (confirmBack) UnsavedSettingsDialog(
+        onSave = { if (!avatarLoading) commitSave() },
+        onDiscard = { confirmBack = false; onDismiss() },
+        onKeepEditing = { confirmBack = false },
+        saveEnabled = !avatarLoading
+    )
 }
 
 @Composable

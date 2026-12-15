@@ -1030,6 +1030,21 @@ class ChatScreenContractTest {
         assertTrue(settings.contains("Modifier.testTag(\"behavior_policy\"),\n                squareMetallic = true") ||
             settings.contains("Modifier.testTag(\"behavior_policy\"),\r\n                squareMetallic = true"))
     }
+
+    @Test
+    fun conversationSettingsBlocksBackConfirmSaveWhileAvatarLoading() {
+        val chatSource = File("src/main/java/com/flowchat/app/presentation/chat/ChatScreen.kt").readText()
+        val editorsSource = File("src/main/java/com/flowchat/app/presentation/chat/SettingsEditors.kt").readText()
+        val start = chatSource.indexOf("internal fun ConversationSettingsScreen(")
+        val end = chatSource.indexOf("private fun EditableName(", start)
+        val settings = chatSource.substring(start, end)
+
+        assertTrue(editorsSource.contains("saveEnabled: Boolean = true"))
+        assertTrue(editorsSource.contains("TextButton(onClick = onSave, enabled = saveEnabled)"))
+        assertTrue(settings.contains("UnsavedSettingsDialog("))
+        assertTrue(settings.contains("onSave = { if (!avatarLoading) commitSave() }"))
+        assertTrue(settings.contains("saveEnabled = !avatarLoading"))
+    }
 }
 
 private data class RgbaPng(

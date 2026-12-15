@@ -77,12 +77,17 @@ internal fun SystemPromptEditor(prompt: String, onChange: (String) -> Unit, onBa
 }
 
 @Composable
-internal fun UnsavedSettingsDialog(onSave: () -> Unit, onDiscard: () -> Unit, onKeepEditing: () -> Unit) {
+internal fun UnsavedSettingsDialog(
+    onSave: () -> Unit,
+    onDiscard: () -> Unit,
+    onKeepEditing: () -> Unit,
+    saveEnabled: Boolean = true
+) {
     AlertDialog(
         onDismissRequest = onKeepEditing,
         title = { FlowDialogSystemBars(); Text(stringResource(R.string.unsaved_settings_title)) },
         confirmButton = {
-            TextButton(onClick = onSave) { Text(stringResource(R.string.save)) }
+            TextButton(onClick = onSave, enabled = saveEnabled) { Text(stringResource(R.string.save)) }
         },
         dismissButton = {
             Row {
