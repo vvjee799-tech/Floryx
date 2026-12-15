@@ -25,6 +25,8 @@ interface ChatRepository {
     suspend fun setConversationArchived(id: String, archived: Boolean) { error("Archiving is unavailable") }
     suspend fun getConversation(id: String): Conversation?
     suspend fun getMessages(conversationId: String): List<Message>
+    suspend fun getMessage(conversationId: String, messageId: String): Message? =
+        getMessages(conversationId).singleOrNull { it.id == messageId && it.conversationId == conversationId }
     /** Reconcile unfinished messages from a previous process before starting a new task. */
     suspend fun recoverInterruptedTasks(): Set<String> = emptySet()
     suspend fun updateExecutionContext(id: String, context: String)

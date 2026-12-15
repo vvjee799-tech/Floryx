@@ -7,6 +7,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import com.flowchat.app.domain.model.ConversationPreset
 import kotlinx.coroutines.flow.Flow
 
@@ -56,6 +57,28 @@ interface ConversationPresetDao {
 
     @Query("UPDATE conversation_presets SET sortOrder = :sortOrder WHERE id = :id")
     suspend fun updateSortOrder(id: String, sortOrder: Int)
+
+    @Transaction
+    suspend fun setDefaultAndReorder(id: String?, updatedAt: Long) {
+        // The current default is first, so unpinning it puts it ahead of the other regular presets.
+        val all = getPresetsOnce()
+        if (id != null && all.none { it.id == id }) return
+        clearAllDefaults()
+        if (id != null) {
+            setDefault(id, true, updatedAt)
+        } else if (all.none { it.isDefault }) {
+            return
+        }
+        var index = 0
+        for (preset in all) {
+            if (preset.id != id) updateSortOrder(preset.id, index++)
+        }
+    }
+
+    @Transaction
+    suspend fun reorderPresets(orderedIds: List<String>) {
+        orderedIds.forEachIndexed { index, id -> updateSortOrder(id, index) }
+    }
 
     @Query("UPDATE conversation_presets SET name = :name, updatedAt = :updatedAt WHERE id = :id")
     suspend fun rename(id: String, name: String, updatedAt: Long)

@@ -15,6 +15,7 @@ import com.flowchat.app.BuildConfig
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.model.ReplyPhase
+import com.flowchat.app.domain.repository.ChatRepository
 import com.flowchat.nativevoicebridge.VoiceBridgeWire.*
 import java.security.MessageDigest
 import java.util.UUID
@@ -281,14 +282,8 @@ class NativeVoiceProvider : ContentProvider() {
                 putString(STATUS_TEXT, tasks.waitingForUserPrompt(receipt.owner) ?: WAITING_USER_PROMPT_TEXT)
             }
             if (phase == COMPLETED && run != null) {
-                val messages = tasks.chats.getMessages(receipt.owner)
-                val reply = run.assistantMessageId?.let { id ->
-                    messages.singleOrNull { it.id == id && it.role == MessageRole.Assistant &&
-                        it.status == MessageStatus.Complete && it.replyPhase == ReplyPhase.Answer }
-                        ?.content
-                        ?.takeIf { it.isNotBlank() }
-                }
-                if (reply.isNullOrBlank()) putString(STATE, FAILED) else putString(REPLY, reply)
+                val reply = tasks.chats.completedVoiceReply(receipt.owner, run.assistantMessageId)
+                if (reply == null) putString(STATE, FAILED) else putString(REPLY, reply)
             }
         }
     }
@@ -362,4 +357,12 @@ class NativeVoiceProvider : ContentProvider() {
         const val UNLOCK_PROMPT_TEXT = "请先解锁手机，解锁后我继续帮你处理。"
         const val WAITING_USER_PROMPT_TEXT = "这一步需要你在 Floryx 应用内确认后才能继续，请打开 Floryx 处理。"
     }
+}
+
+internal suspend fun ChatRepository.completedVoiceReply(owner: String, assistantMessageId: String?): String? {
+    if (assistantMessageId.isNullOrBlank()) return null
+    val message = getMessage(owner, assistantMessageId) ?: return null
+    if (message.role != MessageRole.Assistant || message.status != MessageStatus.Complete ||
+        message.replyPhase != ReplyPhase.Answer) return null
+    return message.content.takeIf { it.isNotBlank() }
 }

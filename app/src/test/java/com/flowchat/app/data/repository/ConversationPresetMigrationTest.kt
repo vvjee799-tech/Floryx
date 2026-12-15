@@ -188,6 +188,44 @@ class ConversationPresetMigrationTest {
     }
 
     @Test
+    fun failedDefaultSwitchClearAndReorderRollBackEveryPreset() = runTest {
+        val database = Room.inMemoryDatabaseBuilder(context, FlowChatDatabase::class.java)
+            .allowMainThreadQueries().build()
+        try {
+            val dao = database.conversationPresetDao()
+            val repository = RoomConversationPresetRepository(dao)
+            for (id in listOf("a", "b", "c")) {
+                repository.savePreset(id, "Assistant", null, false, "", null, idOverride = id)
+            }
+            repository.setDefaultPreset("a")
+            val before = dao.getPresetsOnce()
+            repository.setDefaultPreset("missing")
+            assertEquals(before, dao.getPresetsOnce())
+
+            val sqlite = database.openHelper.writableDatabase
+            sqlite.execSQL(
+                "CREATE TRIGGER fail_sort BEFORE UPDATE OF sortOrder ON conversation_presets " +
+                    "WHEN NEW.sortOrder = 1 BEGIN SELECT RAISE(ABORT, 'sort failed'); END"
+            )
+            assertNotNull(runCatching { repository.setDefaultPreset("c") }.exceptionOrNull())
+            assertEquals(before, dao.getPresetsOnce())
+            assertNotNull(runCatching { repository.setDefaultPreset(null) }.exceptionOrNull())
+            assertEquals(before, dao.getPresetsOnce())
+            assertNotNull(runCatching { repository.reorderPresets(listOf("c", "b")) }.exceptionOrNull())
+            assertEquals(before, dao.getPresetsOnce())
+
+            sqlite.execSQL("DROP TRIGGER fail_sort")
+            repository.setDefaultPreset("c")
+            assertEquals("c", repository.getDefaultPreset()?.id)
+            repository.setDefaultPreset(null)
+            assertNull(repository.getDefaultPreset())
+            assertEquals(listOf("c", "a", "b"), dao.getPresetsOnce().map { it.id })
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun interruptedMigration17To19RollsBackAndRetriesCleanly() = runTest {
         val dbName = "preset-tx.db"
         val before = createVersion17(dbName)

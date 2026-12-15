@@ -67,6 +67,9 @@ class RoomChatRepository @Inject constructor(
     override suspend fun getMessages(conversationId: String): List<Message> =
         messageDao.getMessages(conversationId).map { it.toDomain() }
 
+    override suspend fun getMessage(conversationId: String, messageId: String): Message? =
+        messageDao.getMessage(messageId)?.takeIf { it.conversationId == conversationId }?.toDomain()
+
     override suspend fun updateExecutionContext(id: String, context: String) {
         messageDao.updateExecutionContext(id, context)
     }
@@ -169,8 +172,7 @@ class RoomChatRepository @Inject constructor(
             createdAt = now,
             updatedAt = now
         )
-        messageDao.upsert(message.toEntity())
-        conversationDao.touch(conversationId, now)
+        messageDao.appendAndTouchConversation(message.toEntity())
         return message
     }
 

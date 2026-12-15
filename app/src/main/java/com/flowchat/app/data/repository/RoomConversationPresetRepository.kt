@@ -85,41 +85,13 @@ class RoomConversationPresetRepository internal constructor(
 
     override suspend fun setDefaultPreset(id: String?): Unit = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
-            val all = presetDao.getPresetsOnce()
-            val previousDefault = all.firstOrNull { it.isDefault }
-            val now = System.currentTimeMillis()
-
-            if (id == null) {
-                presetDao.clearAllDefaults()
-                if (previousDefault != null) {
-                    val ordered = listOf(previousDefault) + all.filter { it.id != previousDefault.id }
-                    ordered.forEachIndexed { index, preset ->
-                        presetDao.updateSortOrder(preset.id, index)
-                    }
-                }
-                return@withLock
-            }
-
-            all.firstOrNull { it.id == id } ?: return@withLock
-            presetDao.clearAllDefaults()
-            presetDao.setDefault(id, true, now)
-
-            val remaining = if (previousDefault != null && previousDefault.id != id) {
-                listOf(previousDefault) + all.filter { it.id != id && it.id != previousDefault.id }
-            } else {
-                all.filter { it.id != id }
-            }
-            remaining.forEachIndexed { index, preset ->
-                presetDao.updateSortOrder(preset.id, index)
-            }
+            presetDao.setDefaultAndReorder(id, System.currentTimeMillis())
         }
     }
 
     override suspend fun reorderPresets(orderedIds: List<String>): Unit = withContext(Dispatchers.IO) {
         mutationMutex.withLock {
-            orderedIds.forEachIndexed { index, id ->
-                presetDao.updateSortOrder(id, index)
-            }
+            presetDao.reorderPresets(orderedIds)
         }
     }
 

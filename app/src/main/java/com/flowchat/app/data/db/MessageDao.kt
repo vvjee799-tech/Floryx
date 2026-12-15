@@ -91,6 +91,15 @@ interface MessageDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(message: MessageEntity)
 
+    @Query("UPDATE conversations SET updatedAt = :updatedAt WHERE id = :id")
+    suspend fun touchConversation(id: String, updatedAt: Long)
+
+    @Transaction
+    suspend fun appendAndTouchConversation(message: MessageEntity) {
+        upsert(message)
+        touchConversation(message.conversationId, message.updatedAt)
+    }
+
     @Query(
         "UPDATE messages SET content = :content, reasoningContent = :reasoningContent, " +
             "reasoningDurationMillis = COALESCE(:reasoningDurationMillis, reasoningDurationMillis), " +
