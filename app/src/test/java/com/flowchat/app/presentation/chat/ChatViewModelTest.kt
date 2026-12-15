@@ -5,6 +5,7 @@ import com.flowchat.app.data.db.TaskRunEntity
 import com.flowchat.app.data.network.ChatCompletionClient
 import com.flowchat.app.data.preferences.AppSettings
 import com.flowchat.app.data.preferences.AppSettingsStore
+import com.flowchat.app.data.schedule.ScheduleStore
 import com.flowchat.app.data.task.TaskRunJournal
 import com.flowchat.app.domain.assistant.AssistantModelSelection
 import com.flowchat.app.domain.chat.TaskEffectAdapter
@@ -60,6 +61,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -725,6 +727,239 @@ class ChatTaskRuntimeTest {
         assertEquals("KEEP_DRAFT", runtime.uiState.value.input)
         assertEquals("private-editor.txt", runtime.uiState.value.pendingAttachment?.name)
         collection.cancel()
+    }
+
+    @Test
+    fun floatingSendUsesOnlyItsOwnTextAndLeavesTheEditorReadyToSend() = runTest(dispatcher) {
+        val bridge = FloatingAssistantBridge()
+        val client = FakeChatCompletionClient()
+        val runtime = deviceTestViewModel(client, FakeDeviceAssistantGateway(), enabled = false, bridge = bridge, memoryEnabled = false)
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.updateInput("EDITOR_DRAFT")
+        runtime.attachTextFile("editor.txt", "EDITOR_ATTACHMENT")
+        bridge.send("  Hello  ")
+        advanceUntilIdle()
+
+        val user = runtime.uiState.value.messages.single { it.role == MessageRole.User }
+        assertEquals("Hello", user.content)
+        assertNull(user.attachmentName)
+        assertNull(user.attachmentText)
+        assertNull(user.attachmentImagePath)
+        assertNull(user.attachmentMimeType)
+        val outbound = client.requests.single().messages
+        assertEquals("Hello", outbound.single { it.role == "user" }.content)
+        assertTrue(outbound.all { it.images.isEmpty() })
+        assertFalse(outbound.any { it.content.orEmpty().contains("EDITOR_") || it.content.orEmpty().contains("editor.txt") })
+        assertEquals("EDITOR_DRAFT", runtime.uiState.value.input)
+        assertEquals(PendingAttachment("editor.txt", "EDITOR_ATTACHMENT"), runtime.uiState.value.pendingAttachment)
+
+        runtime.send()
+        runtime.send() // A second gesture while the editor turn is still pending.
+        advanceUntilIdle()
+        runtime.send() // The cleared editor must not replay it either.
+        advanceUntilIdle()
+        val users = runtime.uiState.value.messages.filter { it.role == MessageRole.User }
+        assertEquals(listOf("Hello", "EDITOR_DRAFT"), users.map { it.content })
+        val editor = users.last()
+        assertEquals(2, client.requests.size)
+        val sentUsers = client.requests.last().messages.filter { it.role == "user" }
+        assertEquals(listOf(user.id, editor.id), sentUsers.map { it.localMessageId })
+        assertEquals("Hello", sentUsers.first().content)
+        assertEquals("EDITOR_DRAFT\n\n<attached-file name=\"editor.txt\">\nEDITOR_ATTACHMENT\n</attached-file>", sentUsers.last().content)
+        assertEquals("editor.txt", editor.attachmentName)
+        assertEquals("EDITOR_ATTACHMENT", editor.attachmentText)
+        assertEquals("", runtime.uiState.value.input)
+        assertNull(runtime.uiState.value.pendingAttachment)
+    }
+
+    @Test
+    fun floatingSendDoesNotConsumeTheEditorEchoEvenWhenTheTextMatches() = runTest(dispatcher) {
+        val bridge = FloatingAssistantBridge()
+        val runtime = deviceTestViewModel(FakeChatCompletionClient(), FakeDeviceAssistantGateway(), bridge = bridge, memoryEnabled = false)
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.updateInput("Repeat")
+        runtime.send()
+        advanceUntilIdle()
+        bridge.send("Repeat")
+        advanceUntilIdle()
+        assertEquals(listOf("Repeat", "Repeat"), runtime.uiState.value.messages.filter { it.role == MessageRole.User }.map { it.content })
+        runtime.updateInput("Repeat")
+        advanceUntilIdle()
+        assertEquals("", runtime.uiState.value.input)
+        runtime.updateInput("Repeat")
+        advanceUntilIdle()
+        assertEquals("Repeat", runtime.uiState.value.input)
+    }
+
+    @Test
+    fun stoppingOrRejectingAFloatingSendDoesNotReplaceTheEditorDraft() = runTest(dispatcher) {
+        val bridge = FloatingAssistantBridge()
+        val client = FakeChatCompletionClient()
+        client.responseGates[0] = kotlinx.coroutines.CompletableDeferred()
+        val runtime = deviceTestViewModel(client, FakeDeviceAssistantGateway(), bridge = bridge, memoryEnabled = false)
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.updateInput("Keep me")
+        runtime.attachTextFile("keep.txt", "Private")
+        bridge.send("Hello")
+        runCurrent()
+        assertTrue(runtime.uiState.value.isStreaming)
+        bridge.send("Ignored while busy")
+        bridge.stop()
+        advanceUntilIdle()
+        assertEquals(1, client.requests.size)
+        assertEquals(MessageStatus.Stopped, runtime.uiState.value.messages.last().status)
+        assertEquals("Keep me", runtime.uiState.value.input)
+        assertEquals(PendingAttachment("keep.txt", "Private"), runtime.uiState.value.pendingAttachment)
+    }
+
+    @Test
+    fun failedFloatingSendBeforeStorageDoesNotRestoreItsTextIntoTheEditor() = runTest(dispatcher) {
+        val bridge = FloatingAssistantBridge()
+        val client = FakeChatCompletionClient()
+        val runtime = deviceTestViewModel(client, FakeDeviceAssistantGateway(), bridge = bridge, providerBaseUrl = "")
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.updateInput("Keep me")
+        runtime.attachTextFile("keep.txt", "Private")
+        bridge.send("Invalid provider")
+        advanceUntilIdle()
+        assertEquals("Provider configuration is invalid.", runtime.uiState.value.errorMessage)
+        assertTrue(runtime.uiState.value.messages.isEmpty())
+        assertTrue(client.requests.isEmpty())
+        assertEquals("Keep me", runtime.uiState.value.input)
+        assertEquals(PendingAttachment("keep.txt", "Private"), runtime.uiState.value.pendingAttachment)
+        runtime.send()
+        advanceUntilIdle()
+        assertEquals("Provider configuration is invalid.", runtime.uiState.value.errorMessage)
+        assertTrue(client.requests.isEmpty())
+        assertTrue(runtime.uiState.value.messages.isEmpty())
+        assertEquals("Keep me", runtime.uiState.value.input)
+        assertEquals(PendingAttachment("keep.txt", "Private"), runtime.uiState.value.pendingAttachment)
+    }
+
+    @Test
+    fun floatingSendUsesPublishedOwnerEvenWithAnotherEditorSelected() = runTest(dispatcher) {
+        val (a, b) = twoConversations()
+        val chats = FakeChatRepository(listOf(a, b), a)
+        val bridge = FloatingAssistantBridge()
+        val client = FakeChatCompletionClient()
+        val runtime = conversationTestViewModel(chats, client, bridge)
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.selectConversation(a.id)
+        runtime.updateInput("draft A")
+        runtime.attachTextFile("a.txt", "Private A")
+        runtime.selectConversation(b.id)
+        runtime.updateInput("draft B")
+        runtime.attachTextFile("b.txt", "Private B")
+        advanceUntilIdle()
+        assertEquals(b.id, runtime.uiState.value.currentConversation?.id)
+
+        bridge.publish(bridge.state.value.copy(conversationId = a.id))
+        bridge.send("Hello A")
+        advanceUntilIdle()
+
+        assertEquals(a.id, runtime.uiState.value.currentConversation?.id)
+        val user = chats.messagesFor(a.id).single { it.role == MessageRole.User }
+        assertEquals("Hello A", user.content)
+        assertNull(user.attachmentName)
+        assertNull(user.attachmentText)
+        assertTrue(chats.messagesFor(b.id).isEmpty())
+        val request = client.requests.single()
+        assertEquals(a.id, request.usageConversationId)
+        assertEquals("Hello A", request.messages.single { it.role == "user" }.content)
+        assertEquals("draft A", runtime.uiState.value.input)
+        assertEquals(PendingAttachment("a.txt", "Private A"), runtime.uiState.value.pendingAttachment)
+        runtime.selectConversation(b.id)
+        advanceUntilIdle()
+        assertEquals("draft B", runtime.uiState.value.input)
+        assertEquals(PendingAttachment("b.txt", "Private B"), runtime.uiState.value.pendingAttachment)
+    }
+
+    @Test
+    fun floatingSendIsRejectedWhileTheOwnersAttachmentIsLoading() = runTest(dispatcher) {
+        val bridge = FloatingAssistantBridge()
+        val client = FakeChatCompletionClient()
+        val runtime = deviceTestViewModel(client, FakeDeviceAssistantGateway(), bridge = bridge)
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.updateInput("Keep me")
+        val release = java.util.concurrent.CountDownLatch(1)
+        runtime.loadAttachment(reader = {
+            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            com.flowchat.app.data.attachment.ExtractedAttachment("keep.txt", "Private")
+        }, errorText = { it.message.orEmpty() })
+        try {
+            runCurrent()
+            assertTrue(runtime.uiState.value.isAttachmentLoading)
+            bridge.send("Rejected")
+            runCurrent()
+            assertTrue(client.requests.isEmpty())
+            assertTrue(runtime.uiState.value.messages.isEmpty())
+            assertEquals("Keep me", runtime.uiState.value.input)
+        } finally {
+            release.countDown()
+        }
+        val loaded = runtime.uiState.first { !it.isAttachmentLoading }
+        assertEquals(PendingAttachment("keep.txt", "Private"), loaded.pendingAttachment)
+        assertEquals("Keep me", loaded.input)
+        assertTrue(client.requests.isEmpty())
+    }
+
+    @org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+    @org.robolectric.annotation.Config(sdk = [34], application = android.app.Application::class)
+    class FloatingInputSchedulingTest {
+        private val fixture = ChatTaskRuntimeTest()
+
+        @Before fun setUp() = fixture.setUp()
+        @After fun tearDown() = fixture.tearDown()
+
+        @Test
+        fun scheduleToolsAreOnlyOfferedForFreshManualText() = runTest(fixture.dispatcher) {
+            val store = ScheduleStore(androidx.test.core.app.ApplicationProvider.getApplicationContext())
+            val bridge = FloatingAssistantBridge()
+            val client = FakeChatCompletionClient()
+            val runtime = fixture.deviceTestViewModel(client, FakeDeviceAssistantGateway(), enabled = false,
+                bridge = bridge, memoryEnabled = false, scheduleStore = store)
+            backgroundScope.launch { runtime.uiState.collect {} }
+            advanceUntilIdle()
+            val owner = requireNotNull(runtime.uiState.value.currentConversation)
+            val destination = com.flowchat.app.domain.assistant.AssistantTaskDestination(
+                owner.id, AssistantModelSelection.from(owner), runtime.uiState.value.providers.single()
+            )
+            val prompt = "安排一个定时任务，明早八点生成摘要"
+            runtime.updateInput(prompt)
+            runtime.send()
+            advanceUntilIdle()
+            // A reply with no scheduling tool fails safely. Replaying it isn't a fresh typed turn.
+            assertEquals(MessageStatus.Failed, runtime.uiState.value.messages.last().status)
+            runtime.retryLastFailed()
+            advanceUntilIdle()
+            assertEquals(2, client.requests.size)
+            assertEquals(prompt, runtime.uiState.value.messages.single { it.role == MessageRole.User }.content)
+            runtime.updateInput("Private editor draft")
+            runtime.attachTextFile("keep.txt", "Private")
+            bridge.send(prompt)
+            advanceUntilIdle()
+            assertTrue(runtime.sendFromAssistant(owner.id, prompt))
+            advanceUntilIdle()
+            val payload = com.flowchat.app.domain.sharing.SharedText(prompt, null, 0L)
+            assertTrue(runtime.sendSharedTextSummary(destination, "总结", payload, "share.txt"))
+            advanceUntilIdle()
+            assertEquals("Private editor draft", runtime.uiState.value.input)
+            assertEquals(PendingAttachment("keep.txt", "Private"), runtime.uiState.value.pendingAttachment)
+            runtime.updateInput(prompt)
+            runtime.send()
+            advanceUntilIdle()
+
+            val names = com.flowchat.app.domain.schedule.ScheduleTools.names
+            assertEquals(listOf(names, emptySet(), names, emptySet(), emptySet(), emptySet()),
+                client.requests.map { request -> request.tools.map { it.name }.intersect(names) })
+            assertTrue(store.book.value.plans.isEmpty())
+        }
     }
 
     @Test
@@ -2049,7 +2284,8 @@ class ChatTaskRuntimeTest {
         model: String = "test",
         memory: FakeMemoryRepository = FakeMemoryRepository(),
         memoryEnabled: Boolean = true,
-        providerBaseUrl: String = "https://example.test"
+        providerBaseUrl: String = "https://example.test",
+        scheduleStore: ScheduleStore? = null
     ): ChatTaskRuntime {
         val provider = ProviderConfig(id = "provider-1", displayName = "Test", baseUrl = providerBaseUrl, defaultModel = model)
         val conversation = Conversation(id = "device-test", title = "Device test", providerId = provider.id, modelName = model)
@@ -2060,6 +2296,7 @@ class ChatTaskRuntimeTest {
             promptProfileRepository = FakePromptProfileRepository(), memoryRepository = memory,
             appSettingsStore = AppSettingsStore(AppSettings(powerModeEnabled = enabled, memoryEnabled = memoryEnabled, installId = "test-install")),
             floatingAssistantBridge = bridge,
+            scheduleStore = scheduleStore,
             contextDispatcher = dispatcher
         ).also { testModels += it }
     }
@@ -3297,7 +3534,8 @@ class ChatTaskRuntimeTest {
         return DeviceQueueFixture(runtime, repository, gateway, settings, a, b)
     }
 
-    private fun conversationTestViewModel(repository: FakeChatRepository, client: ChatCompletionClient): ChatTaskRuntime {
+    private fun conversationTestViewModel(repository: FakeChatRepository, client: ChatCompletionClient,
+        bridge: FloatingAssistantBridge = FloatingAssistantBridge()): ChatTaskRuntime {
         val provider = ProviderConfig(id = "provider-1", displayName = "Test", baseUrl = "https://example.test", defaultModel = "test")
         return ChatTaskRuntime(
             chatRepository = repository,
@@ -3309,7 +3547,7 @@ class ChatTaskRuntimeTest {
             promptProfileRepository = FakePromptProfileRepository(),
             memoryRepository = FakeMemoryRepository(),
             appSettingsStore = AppSettingsStore(AppSettings(powerModeEnabled = false, memoryEnabled = false, installId = "test-install")),
-            floatingAssistantBridge = FloatingAssistantBridge(),
+            floatingAssistantBridge = bridge,
             titleGenerator = com.flowchat.app.data.chat.ConversationTitleGenerator(client),
             contextDispatcher = dispatcher
         ).also { testModels += it }

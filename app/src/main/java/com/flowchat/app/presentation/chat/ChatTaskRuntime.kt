@@ -860,8 +860,9 @@ class ChatTaskRuntime @Inject constructor(
                 when (command) {
                     is FloatingAssistantCommand.Send -> {
                         floatingAssistantBridge.state.value.conversationId?.let(::selectConversation)
-                        updateInput(command.text)
-                        send()
+                        sendMessage(externalInput = AssistantInput(
+                            command.text, attachment = null, origin = AssistantInputOrigin.ManualOverlay
+                        ))
                     }
                     FloatingAssistantCommand.Stop -> floatingAssistantBridge.state.value.conversationId?.let(::stopFromAssistant)
                     is FloatingAssistantCommand.RespondToConfirmation -> resolveDeviceActionConfirmation(
@@ -1725,10 +1726,13 @@ class ChatTaskRuntime @Inject constructor(
         val revision: Boolean = false
     )
 
+    private enum class AssistantInputOrigin { External, ManualOverlay }
+
     private data class AssistantInput(val text: String, val attachment: PendingAttachment?, val screenQuestion: Boolean = false,
         val destination: com.flowchat.app.domain.assistant.AssistantTaskDestination? = null,
         val sharedTextSummary: Boolean = false, val summarizePage: Boolean = false, val conciseVoiceReply: Boolean = false,
-        val titleHint: String? = null, val onCompletedAnswer: ((String) -> Unit)? = null)
+        val titleHint: String? = null, val onCompletedAnswer: ((String) -> Unit)? = null,
+        val origin: AssistantInputOrigin = AssistantInputOrigin.External)
 
     private fun sendMessage(resume: PausedDeviceTask? = null, continuation: ContinuationDirective? = null, ownerOverride: String? = null,
                             externalInput: AssistantInput? = null, grantFreshBudget: Boolean = false): Boolean {
@@ -1749,6 +1753,8 @@ class ChatTaskRuntime @Inject constructor(
         }
         val activeContinuation = continuation ?: resumeDirective
         val isContinuation = activeContinuation != null
+        // Overlay text is typed by the user, but it never owns the editor's draft or attachment.
+        val manuallyTyped = !isContinuation && (externalInput == null || externalInput.origin == AssistantInputOrigin.ManualOverlay)
         val standaloneRequest = externalInput?.screenQuestion == true || externalInput?.sharedTextSummary == true
         val rawText = if (isContinuation) "" else (externalInput?.text ?: draft.input)
         val text = rawText.trim()
@@ -1756,7 +1762,7 @@ class ChatTaskRuntime @Inject constructor(
         val sharedTextSummary = externalInput?.sharedTextSummary == true
         if ((!isContinuation && text.isBlank() && attachment == null) || selectedConversationId in runningConversations.value ||
             selectedConversationId in endingConversations || selectedConversationId in reviewingConversations || selectedConversationId in deletingConversations ||
-            (externalInput == null && !isContinuation && draft.loading)) return false
+            (manuallyTyped && draft.loading)) return false
         if (externalInput?.screenQuestion != true && !sharedTextSummary) {
             floatingAssistantBridge.clearScreenQuestion()
             screenQuestionConversation.value = null
@@ -2032,8 +2038,8 @@ class ChatTaskRuntime @Inject constructor(
                 .ifEmpty { listOfNotNull(user) }
             // Only fresh typed turns may schedule work. Alarm dispatch, replay, shares and
             // attachment content must never create another scheduled invocation.
-            val scheduling = if (scheduleStore != null && externalInput == null && attachment == null &&
-                !isContinuation && !turn.recoveryRequired && !revision) {
+            val scheduling = if (scheduleStore != null && manuallyTyped && attachment == null &&
+                !turn.recoveryRequired && !revision) {
                 val previous = ScheduleTools.ids(history.lastOrNull { it.role == MessageRole.Assistant }?.executionContext)
                 val direct = ScheduleTools.direct(text, requestedAt)
                 if (direct != null || ScheduleTools.matches(text, previous)) ChatScheduleSession(scheduleStore,
