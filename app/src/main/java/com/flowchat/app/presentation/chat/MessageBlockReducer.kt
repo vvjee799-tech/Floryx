@@ -161,31 +161,50 @@ internal class MessageBlockReducer(
         now: Long = clock()
     ): List<MessageBlock> = synchronized(blocks) {
         sealTailThinkingLocked(now)
+        val start = blocks.indexOfLast { it is MessageBlock.ToolStep } + 1
+        val round = blocks.subList(start, blocks.size)
         if (text.isBlank()) {
-            if (blocks.lastOrNull() is MessageBlock.Text) {
-                blocks.removeAt(blocks.lastIndex)
-            }
+            round.removeAll { it is MessageBlock.Text }
             return currentBlocks(now)
         }
-        val tail = blocks.lastOrNull()
-        if (tail is MessageBlock.Text) {
-            blocks[blocks.lastIndex] = tail.copy(text = text, phase = phase)
+
+        // A final snapshot can include prior commentary, but that commentary alone is
+        // not evidence that this round streamed any part of a fresh answer.
+        val roundText = round.visibleText()
+        fun matches(content: String) = text.startsWith(content) &&
+            (text.length == content.length || text.startsWith("\n\n", content.length))
+        val streamed = if (roundText.isNotEmpty()) {
+            (if (start > 0) blocks.visibleText().takeIf(::matches) else null)
+                ?: roundText.takeIf(::matches)
+        } else null
+        val tail = round.lastOrNull() as? MessageBlock.Text
+        if (streamed != null) {
+            for (index in round.indices) {
+                val block = round[index]
+                if (block is MessageBlock.Text && block.phase != phase) round[index] = block.copy(phase = phase)
+            }
+            if (text == streamed) return currentBlocks(now)
+            if (tail != null) {
+                round[round.lastIndex] = tail.copy(text = tail.text + text.substring(streamed.length), phase = phase)
+            } else {
+                blocks += MessageBlock.Text(nextBlockId("text"), text.substring(streamed.length + 2), phase)
+            }
         } else {
-            blocks += MessageBlock.Text(
-                id = nextBlockId("text"),
-                text = text,
-                phase = phase
-            )
+            // A replacement (e.g. hidden clarification markup) supersedes the entire round.
+            round.removeAll { it is MessageBlock.Text }
+            blocks += MessageBlock.Text(tail?.id ?: nextBlockId("text"), text, phase)
         }
         currentBlocks(now)
     }
 
+    private fun List<MessageBlock>.visibleText(): String = filterIsInstance<MessageBlock.Text>()
+        .map { it.text }
+        .filter { it.isNotEmpty() }
+        .joinToString("\n\n")
+
     fun snapshot(now: Long = clock()): ReplySnapshot {
         val current = currentBlocks(now)
-        val contentText = current.filterIsInstance<MessageBlock.Text>()
-            .map { it.text }
-            .filter { it.isNotEmpty() }
-            .joinToString("\n\n")
+        val contentText = current.visibleText()
         val thinkingBlocks = current.filterIsInstance<MessageBlock.Thinking>()
         val reasoningText = thinkingBlocks
             .map { it.text }

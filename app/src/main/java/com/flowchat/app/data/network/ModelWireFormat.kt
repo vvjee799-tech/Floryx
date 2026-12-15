@@ -196,10 +196,12 @@ internal class NativeModelStreamParser(private val protocol: ModelProtocol, priv
     private var textEmitted = false
     private var reasoningEmitted = false
     private var responseOutputStarted = false
+    private var truncated = false
     val hasPartialOutput: Boolean
         get() = responseOutputStarted || blocks.isNotEmpty() || partialInputs.isNotEmpty()
 
     fun parseLine(line: String): List<ChatDelta> {
+        if (truncated) return emptyList()
         val trimmed = line.trim()
         if (!trimmed.startsWith("data:")) return emptyList()
         val payload = trimmed.removePrefix("data:").trim()
@@ -255,6 +257,13 @@ internal class NativeModelStreamParser(private val protocol: ModelProtocol, priv
                             else -> emptyList()
                         }
                     }
+                    "message_delta" -> {
+                        val reason = (root["delta"] as? JsonObject)?.string("stop_reason")
+                        // A token limit invalidates the entire batch, even syntactically complete inputs.
+                        val failure = truncationError(reason) ?: return emptyList()
+                        truncated = true
+                        listOf(failure)
+                    }
                     "message_stop" -> {
                         partialInputs.forEach { (index, input) ->
                             if (input.isNotBlank()) blocks[index] = JsonObject(blocks.getValue(index) + ("input" to json.parseToJsonElement(input.toString())))
@@ -272,12 +281,21 @@ internal class NativeModelStreamParser(private val protocol: ModelProtocol, priv
         if (root["error"] is JsonObject || root.string("status") in setOf("failed", "incomplete")) listOf(ChatDelta.Error(root.errorMessage())) else completion(root)
     }.getOrElse { listOf(ChatDelta.Error("Malformed model response.")) }
 
+    private fun truncationError(reason: String?): ChatDelta.Error? = when (reason) {
+        "max_tokens" -> ChatDelta.Error("The response reached the model output limit and is incomplete.")
+        "model_context_window_exceeded" -> ChatDelta.Error("The response reached the model context limit and is incomplete.")
+        else -> null
+    }
+
     private fun appendBlock(index: Int, key: String, value: String) {
         val current = blocks.getValue(index)
         blocks[index] = JsonObject(current + (key to JsonPrimitive(current.string(key) + value)))
     }
 
     private fun completion(root: JsonObject): List<ChatDelta> {
+        if (protocol == ModelProtocol.Anthropic) {
+            truncationError(root.string("stop_reason"))?.let { return listOf(it) }
+        }
         val content = root[if (protocol == ModelProtocol.Responses) "output" else "content"]?.jsonArray
             ?: return listOf(ChatDelta.Error("Provider returned an empty response."))
         val calls = mutableListOf<ChatToolCall>()

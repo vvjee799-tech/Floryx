@@ -231,6 +231,47 @@ class ThinkingCompatibilityTest {
         assertEquals(ChatDelta.ToolCalls(listOf(ChatToolCall("call_1", "observe_screen", "{}"))), result.last())
     }
 
+    @Test fun claudeTruncationNeverCompletesTextOrDispatchesBufferedTools() {
+        val text = """{"type":"text","text":"partial"}"""
+        val tool = """{"type":"tool_use","id":"c","name":"read_clock","input":{}}"""
+        for (reason in listOf("max_tokens", "model_context_window_exceeded")) {
+            for (block in listOf(text, tool)) {
+                val parser = NativeModelStreamParser(ModelProtocol.Anthropic, json)
+                fun event(value: String) = parser.parseLine("data: $value")
+                if (block == text) {
+                    event("""{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}""")
+                    assertEquals(listOf(ChatDelta.Content("partial")),
+                        event("""{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}"""))
+                } else {
+                    event("""{"type":"content_block_start","index":0,"content_block":$tool}""")
+                    event("""{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}""")
+                }
+                val events = event("""{"type":"message_delta","delta":{"stop_reason":"$reason"}}""") +
+                    event("""{"type":"message_stop"}""") + event("[DONE]")
+                assertTrue(events.single() is ChatDelta.Error)
+                val fallback = NativeModelStreamParser(ModelProtocol.Anthropic, json)
+                    .parseCompletion("""{"stop_reason":"$reason","content":[$block]}""")
+                assertEquals(events, fallback)
+            }
+        }
+    }
+
+    @Test fun claudeNormalStopReasonsStillCompleteTextAndTools() {
+        for ((reason, block, terminal) in listOf(
+            Triple("end_turn", """{"type":"text","text":"ok"}""", ChatDelta.Done),
+            Triple("tool_use", """{"type":"tool_use","id":"c","name":"read_clock","input":{}}""",
+                ChatDelta.ToolCalls(listOf(ChatToolCall("c", "read_clock", "{}"))))
+        )) {
+            val parser = NativeModelStreamParser(ModelProtocol.Anthropic, json)
+            parser.parseLine("""data: {"type":"content_block_start","index":0,"content_block":$block}""")
+            assertTrue(parser.parseLine("""data: {"type":"message_delta","delta":{"stop_reason":"$reason"}}""").isEmpty())
+            val result = parser.parseLine("""data: {"type":"message_stop"}""")
+            assertEquals(terminal, result.last())
+            assertEquals(result, NativeModelStreamParser(ModelProtocol.Anthropic, json)
+                .parseCompletion("""{"stop_reason":"$reason","content":[$block]}"""))
+        }
+    }
+
     @Test fun responsesStreamKeepsCompletedOutputAndReportsIncompleteResponses() {
         val parser = NativeModelStreamParser(ModelProtocol.Responses, json)
         assertEquals(listOf(ChatDelta.Content("answer")), parser.parseLine("""data: {"type":"response.output_text.delta","delta":"answer"}"""))

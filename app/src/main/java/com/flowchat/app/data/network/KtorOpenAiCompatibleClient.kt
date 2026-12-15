@@ -72,7 +72,7 @@ class KtorOpenAiCompatibleClient @Inject constructor(
             }
             if (!response.status.isSuccess()) {
                 sawError = true
-                emit(ChatDelta.Error(response.errorText()))
+                emit(response.modelError(apiKey))
                 return@executeModelRequest
             }
             val channel = response.bodyAsChannel()
@@ -126,7 +126,7 @@ class KtorOpenAiCompatibleClient @Inject constructor(
                     is ChatDelta.ProviderData -> emit(delta)
                     is ChatDelta.Error -> {
                         sawError = true
-                        emit(delta)
+                        emit(delta.redactedProviderError(apiKey))
                         return@executeModelRequest
                     }
                 }
@@ -193,7 +193,7 @@ class KtorOpenAiCompatibleClient @Inject constructor(
         }) { response ->
             if (!response.status.isSuccess()) {
                 sawError = true
-                emit(ChatDelta.Error(response.errorText()))
+                emit(response.modelError(apiKey))
                 return@executeModelRequest
             }
             val channel = response.bodyAsChannel()
@@ -205,7 +205,7 @@ class KtorOpenAiCompatibleClient @Inject constructor(
                     if (delta is ChatDelta.Content || delta is ChatDelta.Reasoning || delta is ChatDelta.ToolCalls) sawOutput = true
                     if (delta is ChatDelta.Error) sawError = true
                     if (delta is ChatDelta.Done || delta is ChatDelta.ToolCalls) completed = true
-                    emit(delta)
+                    emit(delta.redactedProviderError(apiKey))
                 }
                 if (completed || sawError) return@executeModelRequest
             }
@@ -220,11 +220,13 @@ class KtorOpenAiCompatibleClient @Inject constructor(
                 ticket = meter?.begin(it, provider)
                 statement(false, it)
             }) { response ->
-                if (!response.status.isSuccess()) emit(ChatDelta.Error(response.errorText()))
+                if (!response.status.isSuccess()) emit(response.modelError(apiKey))
                 else {
                     val body = response.bodyAsText()
                     meter?.report(ticket, body)
-                    NativeModelStreamParser(protocol, json).parseCompletion(body).forEach { emit(it) }
+                    NativeModelStreamParser(protocol, json).parseCompletion(body).forEach {
+                        emit(it.redactedProviderError(apiKey))
+                    }
                 }
             }
         }
@@ -240,7 +242,7 @@ class KtorOpenAiCompatibleClient @Inject constructor(
             prepareChatCompletions(attempt, provider, apiKey, stream = false)
         }) { response ->
             if (BuildConfig.DEBUG) Log.i(TAG, "fallback response status=${response.status.value}")
-            if (!response.status.isSuccess()) return@executeModelRequest listOf(ChatDelta.Error(response.errorText()))
+            if (!response.status.isSuccess()) return@executeModelRequest listOf(response.modelError(apiKey))
 
             val body = response.bodyAsText()
             meter?.report(ticket, body)
@@ -252,7 +254,7 @@ class KtorOpenAiCompatibleClient @Inject constructor(
                     (message["reasoning_content"] ?: message["reasoning"])?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(ChatDelta.Reasoning(it)) }
                     message["content"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(ChatDelta.Content(it)) }
                 }
-                add(parsed)
+                add(parsed.redactedProviderError(apiKey))
             }
         }
     }
@@ -300,7 +302,7 @@ class KtorOpenAiCompatibleClient @Inject constructor(
         }.getOrDefault(emptyMap())
     }
 
-    private suspend fun HttpResponse.errorText(): String {
+    private suspend fun HttpResponse.modelError(apiKey: String?): ChatDelta.Error {
         val text = try {
             body<String>()
         } catch (cancelled: CancellationException) {
@@ -308,8 +310,16 @@ class KtorOpenAiCompatibleClient @Inject constructor(
         } catch (_: Exception) {
             ""
         }
-        return "HTTP ${status.value}: ${text.ifBlank { status.description }}"
+        // The status comes from the transport; only scrub the accompanying detail.
+        val detail = text.ifBlank { status.description }.redactConfiguredValue(apiKey)
+        return ChatDelta.Error("HTTP ${status.value}: $detail")
     }
+
+    private fun ChatDelta.redactedProviderError(apiKey: String?): ChatDelta =
+        if (this is ChatDelta.Error) copy(message = message.redactConfiguredValue(apiKey)) else this
+
+    private fun String.redactConfiguredValue(apiKey: String?): String =
+        if (apiKey.isNullOrBlank()) this else replace(apiKey, "[REDACTED]")
 
     private companion object {
         const val TAG = "FlowChatNetwork"

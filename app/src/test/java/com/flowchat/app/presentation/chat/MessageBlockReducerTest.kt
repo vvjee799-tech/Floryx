@@ -10,6 +10,85 @@ import org.junit.Test
 
 class MessageBlockReducerTest {
     @Test
+    fun finalizingInterleavedTextTwiceKeepsOrderIdsAndThinkingDuration() {
+        for (withTail in listOf(false, true)) {
+            val reducer = MessageBlockReducer()
+            reducer.onTextDelta("甲")
+            reducer.onReasoningDelta("中", now = 10L)
+            reducer.onReasoningDelta("间", now = 65L)
+            if (withTail) reducer.onTextDelta("乙", now = 100L)
+
+            val before = reducer.snapshot()
+            val expected = if (withTail) "甲\n\n乙" else "甲"
+            repeat(2) {
+                reducer.replaceFinalText(before.content, ReplyPhase.Commentary)
+                val after = reducer.snapshot()
+                assertEquals(expected, after.content)
+                assertEquals(before.blocks.map { it.id }, after.blocks.map { it.id })
+                assertTrue(after.blocks.filterIsInstance<MessageBlock.Text>().all { it.phase == ReplyPhase.Commentary })
+                assertTrue((after.blocks[1] as MessageBlock.Thinking).isClosed)
+                assertEquals("中间", after.reasoning)
+                assertEquals(55L, after.reasoningMillis)
+            }
+        }
+    }
+
+    @Test
+    fun newAnswerAfterToolCanRepeatPriorCommentaryWithoutLosingText() {
+        for (answer in listOf("甲", "甲\n\n乙")) {
+            for (withThinking in listOf(false, true)) {
+                val reducer = MessageBlockReducer()
+                reducer.onTextDelta("甲", ReplyPhase.Commentary)
+                reducer.onToolCallStarted("clock", "read_clock", "reading")
+                val history = reducer.onToolCallFinished("clock", ToolStepStatus.Success, "done")
+                if (withThinking) reducer.onReasoningDelta("想")
+
+                val finalized = reducer.replaceFinalText(answer)
+                assertEquals(history, finalized.take(history.size))
+                val afterTool = finalized.drop(history.size)
+                assertEquals(if (withThinking) 2 else 1, afterTool.size)
+                if (withThinking) assertTrue((afterTool.first() as MessageBlock.Thinking).isClosed)
+                val block = afterTool.last() as MessageBlock.Text
+                assertEquals(answer, block.text)
+                assertEquals(ReplyPhase.Answer, block.phase)
+
+                // Both per-round completion and the aggregate
+                // snapshot must be safe to replay after the answer has been published.
+                assertEquals(finalized, reducer.replaceFinalText(answer))
+                assertEquals(finalized, reducer.replaceFinalText(reducer.snapshot().content))
+            }
+        }
+    }
+
+    @Test
+    fun replacingOrSuppressingARoundLeavesPriorToolCommentaryIntact() {
+        val reducer = MessageBlockReducer()
+        reducer.onTextDelta("甲", ReplyPhase.Commentary)
+        reducer.onToolCallStarted("clock", "read_clock", "reading")
+        val history = reducer.onToolCallFinished("clock", ToolStepStatus.Success, "done")
+        reducer.onTextDelta("甲")
+        reducer.onReasoningDelta("思考")
+        reducer.onTextDelta("乙")
+        val streamed = reducer.snapshot()
+        assertEquals(streamed.blocks, reducer.replaceFinalText(streamed.content))
+        val interrupted = "甲\n\n乙\n\n中断"
+        repeat(2) {
+            val blocks = reducer.replaceFinalText(interrupted)
+            assertEquals(history, blocks.take(history.size))
+            assertEquals(interrupted, blocks.filterIsInstance<MessageBlock.Text>()
+                .filter { it.phase == ReplyPhase.Answer }.joinToString("\n\n") { it.text })
+        }
+        reducer.replaceFinalText("替代提示")
+        assertEquals("甲\n\n替代提示", reducer.snapshot().content)
+        reducer.onReasoningDelta("继续")
+        reducer.onTextDelta("隐藏内容")
+        val cleared = reducer.replaceFinalText("")
+        assertEquals(history, cleared.take(history.size))
+        assertEquals("甲", reducer.snapshot().content)
+        assertEquals("思考\n\n继续", reducer.snapshot().reasoning)
+    }
+
+    @Test
     fun multiRoundInterleavedStreamBuildsChronologicalBlocksAndSealsThinkingPerTurn() {
         var now = 1_000L
         val reducer = MessageBlockReducer(idPrefix = "msg-1", clock = { now })
