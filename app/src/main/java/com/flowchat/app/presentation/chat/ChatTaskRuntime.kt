@@ -2398,6 +2398,13 @@ class ChatTaskRuntime @Inject constructor(
                             MessageStatus.Failed, reasoningContent, replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
                         return@runCatching
                     } else {
+                        // Timeline steps and provider results must address each call in this batch unambiguously.
+                        val callIds = response.toolCalls.map { it.id }
+                        if (callIds.any { it.isBlank() } || callIds.toSet().size != callIds.size) {
+                            finishAnswer(if (chinese) "模型返回的工具调用标识为空或重复，这批工具未执行。请重试。"
+                                else "The model returned missing or duplicate tool call IDs. No tools in this batch were run. Please retry.", false)
+                            return@runCatching
+                        }
                         if (response.toolCalls.any { it.name in UiAutomationToolNames || it.name == AttachmentTools.Read }) {
                             toolRoundLimit = maxOf(toolRoundLimit, MaxUiAutomationToolCallRounds)
                         }

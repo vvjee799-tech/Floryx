@@ -2186,6 +2186,35 @@ class ChatTaskRuntimeTest {
         assertTrue(client.requests.last().tools.isEmpty())
     }
 
+    @Test fun clarificationWithAmbiguousToolIdsStillReturnsPreferencesWithoutDispatchingTools() = runTest(dispatcher) {
+        val timeCall = ChatToolCall(ask.id, AgentToolDefinitions.DeviceTimeToolName, "{}")
+        val client = FakeChatCompletionClient(listOf(
+            listOf(ChatDelta.ToolCalls(listOf(timeCall, ask))),
+            listOf(ChatDelta.Content("Plan completed"), ChatDelta.Done)
+        ))
+        val fixture = deviceQueueFixture(client, journal = TaskRunJournal(RecoveryTaskRunDao()))
+        val runtime = fixture.runtime
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.updateInput("Plan a trip")
+        runtime.send()
+        advanceUntilIdle()
+
+        assertEquals(1, client.requests.size)
+        val answer = requireNotNull(runtime.uiState.value.pendingInput).copy(step = 1).toggle(0)
+        runtime.submitInput(answer)
+        advanceUntilIdle()
+
+        assertEquals(2, client.requests.size)
+        val messages = client.requests.last().messages
+        assertTrue(messages.any { it.role == "assistant" && it.content == answer.result() })
+        assertTrue(messages.none { it.role == "tool" || it.toolCalls.isNotEmpty() })
+        val persisted = fixture.repository.messagesFor(fixture.a.id)
+        assertTrue(persisted.none { message -> message.blocks.any { it is MessageBlock.ToolStep } })
+        assertEquals("Plan completed", persisted.last().content)
+        assertEquals(MessageStatus.Complete, persisted.last().status)
+    }
+
     @Test fun assistantPreferencesNeverReplaceDeviceApproval() = runTest(dispatcher) {
         val bridge = FloatingAssistantBridge()
         val gateway = FakeDeviceAssistantGateway()
@@ -4930,6 +4959,66 @@ class ChatTaskRuntimeTest {
         assertEquals(80, vm.uiState.value.messages.size)
         assertTrue(vm.uiState.value.interruptedTask)
         collection.cancel()
+    }
+
+    @Test fun ordinaryToolBatchWithBlankOrRepeatedIdsFailsBeforeProcessingAnyCall() = runTest(dispatcher) {
+        val first = ChatToolCall("clock-A", AgentToolDefinitions.DeviceTimeToolName, "{}")
+        for (secondId in listOf("", " \t", first.id)) {
+            val client = FakeChatCompletionClient(listOf(
+                listOf(ChatDelta.ToolCalls(listOf(first, first.copy(id = secondId)))),
+                listOf(ChatDelta.Content("Should not start a second round"), ChatDelta.Done)
+            ))
+            val fixture = deviceQueueFixture(client)
+            val runtime = fixture.runtime
+            backgroundScope.launch { runtime.uiState.collect {} }
+            advanceUntilIdle()
+            runtime.updateInput("What time is it?")
+            runtime.send()
+            advanceUntilIdle()
+
+            assertEquals(1, client.requests.size)
+            assertTrue(client.requests.single().tools.any { it.name == first.name })
+            val messages = fixture.repository.messagesFor(fixture.a.id)
+            val failed = messages.single { it.role == MessageRole.Assistant }
+            assertEquals(MessageStatus.Failed, failed.status)
+            assertTrue(failed.content.contains("No tools in this batch were run."))
+            assertTrue(failed.blocks.none { it is MessageBlock.ToolStep })
+            assertNull(failed.executionContext)
+            assertTrue(messages.none { it.role == MessageRole.Tool })
+            assertFalse(runtime.uiState.value.isStreaming)
+        }
+    }
+
+    @Test fun ordinaryToolIdsStayInOrderAndCanBeReusedInALaterBatch() = runTest(dispatcher) {
+        val first = ChatToolCall("clock-A", AgentToolDefinitions.DeviceTimeToolName, "{}")
+        val second = first.copy(id = "clock-a")
+        val client = FakeChatCompletionClient(listOf(
+            listOf(ChatDelta.ToolCalls(listOf(first, second))),
+            listOf(ChatDelta.ToolCalls(listOf(first))),
+            listOf(ChatDelta.Content("Checked the time"), ChatDelta.Done)
+        ))
+        val fixture = deviceQueueFixture(client)
+        val runtime = fixture.runtime
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        runtime.updateInput("What time is it?")
+        runtime.send()
+        advanceUntilIdle()
+
+        assertEquals(3, client.requests.size)
+        val firstRound = client.requests[1].messages
+        assertEquals(listOf(first, second), firstRound.single { it.toolCalls.isNotEmpty() }.toolCalls)
+        assertEquals(listOf(first.id, second.id), firstRound.filter { it.role == "tool" }.map { it.toolCallId })
+        val nextRound = client.requests[2].messages
+        assertEquals(listOf(first), nextRound.last { it.toolCalls.isNotEmpty() }.toolCalls)
+        assertEquals("tool", nextRound.last().role)
+        assertEquals(first.id, nextRound.last().toolCallId)
+        val replies = fixture.repository.messagesFor(fixture.a.id).filter { it.role == MessageRole.Assistant }
+        val toolSteps = replies.flatMap { it.blocks.filterIsInstance<MessageBlock.ToolStep>() }
+        assertEquals(listOf(first.id, second.id, first.id), toolSteps.map { it.callId })
+        assertTrue(toolSteps.all { it.status == ToolStepStatus.Success })
+        assertEquals("Checked the time", replies.last().content)
+        assertEquals(MessageStatus.Complete, replies.last().status)
     }
 
     @Test fun toolCallsWithoutModelProseDoNotInjectCannedSystemPreface() = runTest(dispatcher) {
