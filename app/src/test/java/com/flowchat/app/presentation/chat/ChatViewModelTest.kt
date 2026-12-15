@@ -3519,7 +3519,8 @@ class ChatTaskRuntimeTest {
         launcher: FakeAppLauncher = FakeAppLauncher(),
         journal: TaskRunJournal? = null,
         effects: TaskEffectRegistry = TaskEffectRegistry(),
-        conversations: Pair<Conversation, Conversation> = twoConversations()
+        conversations: Pair<Conversation, Conversation> = twoConversations(),
+        bridge: FloatingAssistantBridge = FloatingAssistantBridge()
     ): DeviceQueueFixture {
         val (a, b) = conversations
         val repository = FakeChatRepository(listOf(a, b), a).apply { recoveryGate = preparationGate }
@@ -3530,7 +3531,8 @@ class ChatTaskRuntimeTest {
             baseUrl = "https://example.test", defaultModel = "test")
         val runtime = ChatTaskRuntime(repository, FakeProviderRepository(provider), client, FakeAppUsageReader(),
             launcher, gateway, FakePromptProfileRepository(), FakeMemoryRepository(), settings,
-            contextDispatcher = dispatcher, taskJournal = journal, effectRegistry = effects).also { testModels += it }
+            floatingAssistantBridge = bridge, contextDispatcher = dispatcher, taskJournal = journal,
+            effectRegistry = effects).also { testModels += it }
         return DeviceQueueFixture(runtime, repository, gateway, settings, a, b)
     }
 
@@ -4067,6 +4069,123 @@ class ChatTaskRuntimeTest {
         assertEquals(MessageStatus.Complete, lastReply.status)
         assertEquals("计算完成 114", lastReply.content)
         collection.cancel()
+    }
+
+    @Test fun failedScreenQuestionKeepsThePausedTaskWithItsOwnerUntilExplicitResume() = runTest(dispatcher) {
+        val observation = ChatToolCall("observe", AgentToolDefinitions.ObserveScreenToolName, "{}")
+        val client = FakeChatCompletionClient(listOf(
+            listOf(ChatDelta.ToolCalls(listOf(observation))),
+            listOf(ChatDelta.ToolCalls(listOf(observation))),
+            listOf(ChatDelta.Content("Original task finished"), ChatDelta.Done)
+        ))
+        val bridge = FloatingAssistantBridge()
+        val fixture = deviceQueueFixture(client, bridge = bridge)
+        val runtime = fixture.runtime
+        fixture.gateway.safetyState.value = DeviceSafetyState(
+            revision = 1, screenLocked = true, screenInteractive = true, reason = DeviceSafetyReason.Locked
+        )
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        assertTrue(runtime.sendFromAssistant(fixture.a.id, "Read the synthetic page"))
+        advanceUntilIdle()
+        assertTrue(runtime.isWaitingForUnlock(fixture.a.id))
+        val pausedMessages = fixture.repository.messagesFor(fixture.a.id).toList()
+
+        runtime.selectConversation(fixture.b.id)
+        runtime.updateInput("Unrelated draft")
+        runtime.setPhotoAnswerEnabled(true)
+        assertTrue(runtime.recognizeScreen(fixture.a.id))
+        advanceUntilIdle()
+        assertEquals("screen_capture_unavailable", bridge.screenQuestion.value.errorCode)
+        assertEquals(fixture.a.id, bridge.screenQuestion.value.conversationId)
+        assertEquals(fixture.b.id, runtime.uiState.value.currentConversation?.id)
+        assertEquals("Unrelated draft", runtime.uiState.value.input)
+        assertEquals(pausedMessages, fixture.repository.messagesFor(fixture.a.id))
+        assertTrue(fixture.repository.messagesFor(fixture.b.id).isEmpty())
+        assertTrue(runtime.isWaitingForUnlock(fixture.a.id))
+        assertFalse(runtime.resumeFromAssistant(fixture.a.id))
+        assertEquals(1, client.requests.size)
+        assertEquals(0, fixture.gateway.observeCount)
+
+        fixture.gateway.safetyState.value = DeviceSafetyState(
+            revision = 2, screenLocked = false, screenInteractive = true
+        )
+        advanceUntilIdle()
+        assertEquals(1, client.requests.size)
+        assertTrue(runtime.resumeFromAssistant(fixture.a.id))
+        assertFalse(runtime.resumeFromAssistant(fixture.a.id))
+        advanceUntilIdle()
+        assertEquals(List(3) { fixture.a.id }, client.requests.map { it.usageConversationId })
+        assertEquals(1, fixture.gateway.observeCount)
+        assertEquals("Original task finished", fixture.repository.messagesFor(fixture.a.id).last().content)
+        assertFalse(runtime.isWaitingForUnlock(fixture.a.id))
+    }
+
+    @Test fun stoppingDuringScreenQuestionDoesNotRestoreTheOldPausedTask() = runTest(dispatcher) {
+        val observation = ChatToolCall("observe", AgentToolDefinitions.ObserveScreenToolName, "{}")
+        val client = FakeChatCompletionClient(listOf(listOf(ChatDelta.ToolCalls(listOf(observation)))))
+        val journal = TaskRunJournal(RecoveryTaskRunDao())
+        val bridge = FloatingAssistantBridge()
+        val fixture = deviceQueueFixture(client, journal = journal, bridge = bridge)
+        val runtime = fixture.runtime
+        val owner = fixture.a.id
+        fixture.gateway.safetyState.value = DeviceSafetyState(
+            revision = 1, screenLocked = true, screenInteractive = true, reason = DeviceSafetyReason.Locked
+        )
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        assertTrue(runtime.sendFromAssistant(owner, "Read the synthetic page"))
+        advanceUntilIdle()
+        assertTrue(runtime.isWaitingForUnlock(owner))
+        assertTrue(TaskRunMetadata.decode(journal.latest(owner)?.metadataJson)?.endedByUser == false)
+
+        runtime.setPhotoAnswerEnabled(true)
+        assertTrue(runtime.recognizeScreen(owner))
+        assertEquals(com.flowchat.app.presentation.overlay.ScreenQuestionPhase.Capturing, bridge.screenQuestion.value.phase)
+        runtime.stopFromAssistant(owner)
+        advanceUntilIdle()
+        assertEquals("screen_capture_unavailable", bridge.screenQuestion.value.errorCode)
+        assertEquals("ended_by_user", TaskRunMetadata.decode(journal.latest(owner)?.metadataJson)?.stopReason)
+        assertFalse(runtime.isWaitingForUnlock(owner))
+
+        fixture.gateway.safetyState.value = DeviceSafetyState(
+            revision = 2, screenLocked = false, screenInteractive = true
+        )
+        assertFalse(runtime.resumeFromAssistant(owner))
+        advanceUntilIdle()
+        assertEquals(1, client.requests.size)
+        assertEquals(0, fixture.gateway.observeCount)
+        assertEquals(1, fixture.repository.messagesFor(owner).count { it.role == MessageRole.User })
+    }
+
+    @Test fun acceptedFreshTurnClearsOnlyItsOwnersPausedTask() = runTest(dispatcher) {
+        val observation = ChatToolCall("observe", AgentToolDefinitions.ObserveScreenToolName, "{}")
+        val client = FakeChatCompletionClient(listOf(
+            listOf(ChatDelta.ToolCalls(listOf(observation))),
+            listOf(ChatDelta.ToolCalls(listOf(observation))),
+            listOf(ChatDelta.Content("New turn completed"), ChatDelta.Done)
+        ))
+        val fixture = deviceQueueFixture(client)
+        val runtime = fixture.runtime
+        fixture.gateway.safetyState.value = DeviceSafetyState(
+            revision = 1, screenLocked = true, screenInteractive = true, reason = DeviceSafetyReason.Locked
+        )
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+        assertTrue(runtime.sendFromAssistant(fixture.a.id, "Read the first synthetic page"))
+        advanceUntilIdle()
+        assertTrue(runtime.sendFromAssistant(fixture.b.id, "Read the second synthetic page"))
+        advanceUntilIdle()
+        assertTrue(runtime.isWaitingForUnlock(fixture.a.id))
+        assertTrue(runtime.isWaitingForUnlock(fixture.b.id))
+
+        assertTrue(runtime.sendFromAssistant(fixture.a.id, "New text-only task"))
+        advanceUntilIdle()
+        assertFalse(runtime.isWaitingForUnlock(fixture.a.id))
+        assertTrue(runtime.isWaitingForUnlock(fixture.b.id))
+        assertEquals(listOf(fixture.a.id, fixture.b.id, fixture.a.id), client.requests.map { it.usageConversationId })
+        assertEquals("New turn completed", fixture.repository.messagesFor(fixture.a.id).last().content)
+        assertEquals(0, fixture.gateway.observeCount)
     }
 
     @Test fun stoppedWhileWaitingForUnlockNeverResumesAfterUnlock() = runTest(dispatcher) {

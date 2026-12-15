@@ -1455,7 +1455,6 @@ class ChatTaskRuntime @Inject constructor(
             failed("task_busy")
             return false
         }
-        owner?.let { id -> pausedDeviceTasks.update { it - id } }
         floatingAssistantBridge.updateScreenQuestion(ScreenQuestionState(ScreenQuestionPhase.Capturing, conversationId = owner))
         floatingAssistantBridge.clearAnswerBanner()
         scope.launch {
@@ -1498,7 +1497,6 @@ class ChatTaskRuntime @Inject constructor(
                     val target = conversation.id
                     if (turns.values.any { it.deviceLockHeld } ||
                         chatRepository.getConversation(target) == null) { failed("task_busy"); return@withTimeout }
-                    pausedDeviceTasks.update { it - target }
                     val accepted = sendMessage(ownerOverride = target, externalInput = AssistantInput("",
                         PendingAttachment(saved.name, saved.text, saved.imagePath, saved.mimeType), screenQuestion = true,
                         titleHint = "答题模式"))
