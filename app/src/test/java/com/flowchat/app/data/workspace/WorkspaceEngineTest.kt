@@ -168,6 +168,48 @@ class WorkspaceEngineTest {
         assertEquals("unsaved", staged("a", "file.txt").readText())
     }
 
+    private fun saveConflictingImport(): File {
+        val original = source("file.txt", "original")
+        val engine = engine()
+        engine.importFiles("a", location, listOf("file.txt"))
+        staged("a", "file.txt").writeText("command edit")
+        original.writeText("phone edit")
+        val saved = engine.publishFiles("a", location, listOf("file.txt")).single()
+        assertTrue(saved.conflict)
+        return File(phone, saved.path)
+    }
+
+    @Test fun reimportAfterRestartAcceptsUnchangedConflictCopy() {
+        val copy = saveConflictingImport()
+        val restarted = engine()
+        assertTrue(restarted.unsavedOutputs("a").isEmpty())
+        restarted.importFiles("a", location, listOf("file.txt"))
+        assertEquals("phone edit", staged("a", "file.txt").readText())
+        assertEquals("command edit", copy.readText())
+        assertTrue(engine().unsavedOutputs("a").isEmpty())
+    }
+
+    @Test fun reimportAfterRestartProtectsEditsBackToPreConflictBaseline() {
+        val copy = saveConflictingImport()
+        staged("a", "file.txt").writeText("original")
+        val restarted = engine()
+        assertEquals("file.txt", restarted.unsavedOutputs("a").single().path)
+        assertThrows(IllegalStateException::class.java) { restarted.importFiles("a", location, listOf("file.txt")) }
+        assertEquals("original", staged("a", "file.txt").readText())
+        assertEquals("phone edit", File(phone, "file.txt").readText())
+        assertEquals("command edit", copy.readText())
+    }
+
+    @Test fun reimportWhileConflictCopyIsPendingRequiresIdenticalBytes() {
+        saveConflictingImport()
+        engine().prepareOutputs("a", location, listOf("file.txt"))
+        assertThrows(IllegalStateException::class.java) { engine().importFiles("a", location, listOf("file.txt")) }
+        assertEquals("command edit", staged("a", "file.txt").readText())
+        source("file.txt", "command edit")
+        engine().importFiles("a", location, listOf("file.txt"))
+        assertTrue(engine().pending("a").isEmpty())
+    }
+
     @Test fun deletionReviewIncludesModifiedImportsAndUndeclaredWorkspaceOutputs() {
         val first = engine()
         source("input.txt", "phone original")

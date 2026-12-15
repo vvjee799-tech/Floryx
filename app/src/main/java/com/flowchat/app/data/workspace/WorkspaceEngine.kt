@@ -90,7 +90,9 @@ class WorkspaceEngine(private val files: WorkspaceFileAccess, private val comman
             val previous = entries.firstOrNull { it.transfer.localPath == localPath }
             if (target.exists()) {
                 val digest = localDigest(target)
-                check(digest == WorkspacePaths.digest(bytes) || (previous != null && !previous.pending && digest == previous.transfer.baseline)) {
+                val saved = previous != null && !previous.pending &&
+                    digest == (previous.outputRevision ?: previous.transfer.baseline)
+                check(digest == WorkspacePaths.digest(bytes) || saved) {
                     "Unsaved command changes exist for $normalized. Save them before importing again."
                 }
             }
