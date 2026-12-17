@@ -242,7 +242,7 @@ class ContextCompactionFrequencyTest {
         override suspend fun updateConversationTitle(id: String, title: String) = Unit
         override suspend fun appendMessage(conversationId: String, role: MessageRole, content: String, status: MessageStatus,
             modelName: String?, attachmentName: String?, attachmentText: String?, attachmentImagePath: String?,
-            attachmentMimeType: String?): Message = error("unused")
+            attachmentMimeType: String?, additionalAttachments: List<com.flowchat.app.domain.model.MessageAttachment>): Message = error("unused")
         override suspend fun updateMessage(id: String, content: String, status: MessageStatus, reasoningContent: String,
             reasoningDurationMillis: Long?, replyPhase: ReplyPhase?) = Unit
         override suspend fun markMessageFailed(id: String, error: String) = Unit

@@ -7,10 +7,13 @@
     <string name="task_notification_active">%1$d 个任务进行中，点按查看</string>
     <string name="context_window_title">上下文窗口</string>
     <string name="context_window_percent">上下文 %1$d%%</string>
+    <string name="context_window_used">上下文已用 %1$d%%</string>
+    <string name="context_system">系统提示词</string>
+    <string name="context_tools">工具定义</string>
+    <string name="context_messages">对话消息</string>
+    <string name="attachment_batch_too_large">附件总量过大，请分批发送。已添加的附件会保留。</string>
     <string name="context_window_tokens">%1$s / %2$s</string>
     <string name="context_window_budget_hint">按本地会话上下文预算计算</string>
-    <string name="context_window_model">模型上下文 %1$s 标记</string>
-    <string name="context_window_output_reserve">输出预留 %1$s 标记</string>
     <string name="context_window_reserve_hint">已预留输出空间与估算余量</string>
     <string name="context_window_unknown">暂无上下文占用</string>
     <string name="context_window_compacting">正在整理上下文…</string>
@@ -182,6 +185,9 @@
     <string name="thinking_expand">&#23637;&#24320;</string>
     <string name="thinking_collapse">&#25240;&#21472;</string>
     <string name="upload_file">添加图片或文件</string>
+    <string name="attachment_image">图片</string>
+    <string name="attachment_file">文件</string>
+    <string name="attachment_picker_unavailable">找不到可用的选择器。</string>
     <string name="preview_image">预览图片：%1$s</string>
     <string name="close_image_preview">关闭图片预览</string>
     <string name="image_model_hint">需选择支持图片的模型</string>

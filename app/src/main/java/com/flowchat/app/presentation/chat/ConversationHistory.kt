@@ -1,9 +1,17 @@
 package com.flowchat.app.presentation.chat
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -24,9 +32,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -34,11 +46,13 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.flowchat.app.R
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.presentation.common.FlowIconButton
 import com.flowchat.app.presentation.common.roundedPress
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,6 +76,8 @@ internal fun ConversationHistory(
     var renaming by remember { mutableStateOf<Conversation?>(null) }
     var sheetTarget by remember { mutableStateOf<Conversation?>(null) }
     val normalizedQuery = searchQuery.trim()
+    var openRow by remember(drawerOpen, archived, normalizedQuery, currentId) { mutableStateOf<String?>(null) }
+    BackHandler(enabled = drawerOpen && openRow != null) { openRow = null }
     val defaultTitle = stringResource(R.string.default_conversation_title)
     val visible = remember(conversations, archived, normalizedQuery, defaultTitle) {
         conversations.filter { it.isArchived == archived }
@@ -118,6 +134,10 @@ internal fun ConversationHistory(
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val listState = rememberLazyListState()
+            LaunchedEffect(listState.isScrollInProgress, visible) {
+                val id = openRow ?: return@LaunchedEffect
+                if (listState.isScrollInProgress || visible.none { it.id == id }) openRow = null
+            }
             LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = listContentPadding) {
                 if (scrollHeaderAndFooter) item(key = "drawer-header") { Column { historyHeader() } }
                 items(visible, key = { it.id }) { conversation ->
@@ -125,7 +145,13 @@ internal fun ConversationHistory(
                     val inView by remember(listState, conversation.id) {
                         derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == conversation.id } }
                     }
-                    Box(Modifier.padding(horizontal = 12.dp, vertical = 1.dp)) {
+                    SwipeForDelete(
+                        id = conversation.id,
+                        enabled = drawerOpen,
+                        expanded = openRow == conversation.id,
+                        onExpand = { openRow = if (it) conversation.id else null },
+                        onDelete = { openRow = null; onDelete(conversation) }
+                    ) {
                         HistoryRow(
                             conversation = conversation,
                             reveal = reveal,
@@ -133,8 +159,12 @@ internal fun ConversationHistory(
                             onRevealed = { onTitleRevealed(conversation.id) },
                             active = conversation.id == currentId,
                             running = conversation.id in runningIds,
-                            onSelect = { onSelect(conversation.id) },
-                            onOpenActions = { sheetTarget = conversation }
+                            onSelect = {
+                                val closeOnly = openRow == conversation.id
+                                openRow = null
+                                if (!closeOnly) onSelect(conversation.id)
+                            },
+                            onOpenActions = { openRow = null; sheetTarget = conversation }
                         )
                     }
                 }
@@ -173,6 +203,73 @@ internal fun ConversationHistory(
                 onRename(conversation.id, title.trim()); renaming = null
             }) { Text(stringResource(R.string.save)) } },
             dismissButton = { TextButton(onClick = { renaming = null }) { Text(stringResource(R.string.cancel)) } })
+    }
+}
+
+@Composable
+private fun SwipeForDelete(
+    id: String,
+    enabled: Boolean,
+    expanded: Boolean,
+    onExpand: (Boolean) -> Unit,
+    onDelete: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    val width = with(LocalDensity.current) { 52.dp.toPx() }
+    val expand by rememberUpdatedState(onExpand)
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val offset by animateFloatAsState(
+        targetValue = drag ?: if (expanded) width else 0f,
+        animationSpec = if (drag != null) snap() else tween(160),
+        label = "historyDelete"
+    )
+    Box(
+        Modifier.padding(horizontal = 12.dp, vertical = 1.dp).clipToBounds()
+            .pointerInput(enabled, expanded, width) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var x = offset
+                    // Leave leftward swipes on closed rows to the navigation drawer.
+                    val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, delta ->
+                        if (expanded || delta > 0f) {
+                            change.consume()
+                            x = (x + delta).coerceIn(0f, width)
+                        }
+                    } ?: return@awaitEachGesture
+                    if (!expanded) expand(false)
+                    drag = x
+                    try {
+                        val released = horizontalDrag(start.id) { change ->
+                            x = (x + change.positionChange().x).coerceIn(0f, width)
+                            drag = x
+                            change.consume()
+                        }
+                        if (released) expand(x >= width / 2)
+                    } finally {
+                        drag = null
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (expanded || offset > 0f) {
+            FlowIconButton(
+                onClick = onDelete,
+                enabled = expanded && drag == null,
+                modifier = Modifier.absoluteOffset { IntOffset((offset - width).roundToInt(), 0) }
+                    .size(44.dp).testTag("history-delete-$id")
+            ) {
+                Box(
+                    Modifier.size(40.dp).background(MaterialTheme.colorScheme.errorContainer, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Outlined.DeleteOutline, stringResource(R.string.delete),
+                        Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onErrorContainer)
+                }
+            }
+        }
+        Box(Modifier.absoluteOffset { IntOffset(offset.roundToInt(), 0) }) { content() }
     }
 }
 

@@ -1,6 +1,17 @@
 package com.flowchat.app.domain.model
 
 import java.util.UUID
+import kotlinx.serialization.Serializable
+
+@Serializable
+data class MessageAttachment(
+    val name: String,
+    val text: String? = null,
+    val imagePath: String? = null,
+    val mimeType: String? = null
+) {
+    val readable get() = imagePath == null && !text.isNullOrBlank()
+}
 
 enum class MessageRole(val apiRole: String) {
     System("system"),
@@ -39,8 +50,13 @@ data class Message(
     val attachmentMimeType: String? = null,
     val replyPhase: ReplyPhase = ReplyPhase.Answer,
     val executionContext: String? = null,
-    val blocks: List<MessageBlock> = emptyList()
+    val blocks: List<MessageBlock> = emptyList(),
+    val additionalAttachments: List<MessageAttachment> = emptyList()
 ) {
+    val attachments: List<MessageAttachment> = if (attachmentName == null && attachmentText == null && attachmentImagePath == null)
+        additionalAttachments
+    else listOf(MessageAttachment(attachmentName.orEmpty(), attachmentText, attachmentImagePath, attachmentMimeType)) + additionalAttachments
+
     fun resolvedBlocks(): List<MessageBlock> {
         if (blocks.isNotEmpty()) return blocks
         return when (role) {

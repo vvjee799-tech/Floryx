@@ -46,7 +46,7 @@ class DeepSeekLongContextDiagnosticTest {
     }
 
     @Test fun thirdPartyV41BudgetAcrossRoomVmWireCompactionStopAndRecreation() = runBlocking {
-        verifyBudget("https://gateway.example.test/compatible-mode/v1", "deepseek-v4.1-flash-1017", "deepseek-third-party-context")
+        verifyBudget("https://gateway.example.test/compatible-mode/v1", "deepseek-ai/DeepSeek-V4.1-Flash-1214", "deepseek-third-party-context")
     }
 
     private suspend fun verifyBudget(baseUrl: String, modelName: String, reportDirectory: String) = coroutineScope {
@@ -77,7 +77,7 @@ class DeepSeekLongContextDiagnosticTest {
             val usage = manager.contextWindow(ChatRequest(configuredModel, listOf(ChatRequestMessage("user", "Synthetic budget check")),
                 0.0, 1.0, null), configured)
             assertEquals(1_000_000, usage.modelWindowTokens)
-            assertEquals(884_464, usage.totalTokens)
+            assertEquals(1_000_000, usage.totalTokens)
         }
         var owner: String? = null
         var vm: ChatTaskRuntime? = null
@@ -136,7 +136,7 @@ class DeepSeekLongContextDiagnosticTest {
             }
             open(chat.id)
             assertEquals(1_000_000, vm!!.uiState.value.contextWindow!!.modelWindowTokens)
-            assertEquals(884_464, vm!!.uiState.value.contextWindow!!.totalTokens)
+            assertEquals(1_000_000, vm!!.uiState.value.contextWindow!!.totalTokens)
             assertTrue(vm!!.uiState.value.contextWindow!!.usedTokens > 100_000)
             model.readNext = true
             send("LOCAL_100K: use the original synthetic evidence")
@@ -202,7 +202,7 @@ class DeepSeekLongContextDiagnosticTest {
             assertTrue(redirected == model.answerRequests + model.summaryRequests)
             report.writeText(buildJsonObject { put("result", "PASS"); put("model_capacity", 1_000_000)
                 put("model", modelName); put("configured_model_checked", configuredModel != null)
-                put("input_budget", 884_464); put("answer_requests", model.answerRequests); put("summary_requests", model.summaryRequests)
+                put("input_budget", 941_808); put("answer_requests", model.answerRequests); put("summary_requests", model.summaryRequests)
                 put("largest_answer_request_bytes", model.largestAnswerBytes); put("summary_max_bytes", model.summaryMaxBytes)
                 put("native_pair", model.sawNativePair); put("early_evidence_read", model.sawEvidence)
                 put("reopened_without_new_summary", true); put("stop_resume", true)

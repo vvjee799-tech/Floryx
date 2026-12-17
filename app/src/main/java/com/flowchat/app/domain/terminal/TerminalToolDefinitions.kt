@@ -17,7 +17,7 @@ object TerminalToolDefinitions {
         val tools = listOf(
             tool(Status, "Read phone model, Android release/SDK, ABIs, kernel, /system/bin/sh|mksh metadata (phone.system_shells), local device_time, Linux runtime, Power connection, and command statuses without commands or approval. Prefer this over Android ls/getprop/uname/date probes; metadata does not verify runtime dependencies or ABI.", emptyMap(), emptyList()),
             tool(Run, "Run a non-interactive command and wait locally for exit status, elapsed_seconds, and command_id (no nohup/detach; exports do not persist). Linux is Alpine with persistent /workspace and apk (not Android Root); Android requires Power/Root or Shizuku and approval.", mapOf(
-                "command" to property("string", "Shell command (<=16000 chars). Use terminal_status/get_device_time for phone/time facts, and UI tools for GUI (input tap/swipe and am start are rejected)."),
+                "command" to property("string", "Shell command (<=16000 chars). Use terminal_status/get_device_time for phone/time facts, and UI tools for GUI (input tap/swipe, am start, and uiautomator dump/events/runtest are rejected; use observe_screen/capture_screen instead of uiautomator)."),
                 "environment" to buildJsonObject { put("type", "string"); put("enum", buildJsonArray { add("linux"); add("android") }) },
                 "working_directory" to property("string", "Absolute path (Linux defaults to workspace dir or /workspace; Android defaults to /data/local/tmp)."),
                 "workspace_inputs" to com.flowchat.app.domain.workspace.WorkspaceToolDefinitions.paths,

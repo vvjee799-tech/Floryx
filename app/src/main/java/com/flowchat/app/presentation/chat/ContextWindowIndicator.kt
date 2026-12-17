@@ -10,6 +10,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -72,10 +77,11 @@ internal fun ContextWindowIndicator(
     }
 
     val title = stringResource(R.string.context_window_title)
-    val percentage = usage?.let {
-        stringResource(R.string.context_window_percent, it.usedPercent)
+    val valueDescription = when {
+        usage == null -> stringResource(R.string.context_window_unknown)
+        usage.modelWindowTokens != null -> stringResource(R.string.context_window_used, usage.usedPercent)
+        else -> stringResource(R.string.context_window_percent, usage.usedPercent)
     }
-    val valueDescription = percentage ?: stringResource(R.string.context_window_unknown)
     val description = "$title, $valueDescription"
     val state = if (usage?.isCompacting == true) {
         stringResource(R.string.context_window_compacting)
@@ -186,14 +192,16 @@ internal fun ContextWindowIndicator(
                     ) {
                         if (usage == null) {
                             Text(
-                                text = stringResource(R.string.context_window_unknown),
+                                text = valueDescription,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
+                        } else if (usage.modelWindowTokens != null) {
+                            ContextDetails(usage, valueDescription)
                         } else {
                             Text(
-                                text = stringResource(R.string.context_window_percent, usage.usedPercent),
+                                text = valueDescription,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -225,15 +233,63 @@ internal fun ContextWindowIndicator(
     }
 }
 
+@Composable
+private fun ContextDetails(usage: ContextWindowUsage, label: String) {
+    val colors = MaterialTheme.colorScheme
+    val parts = usage.breakdown
+    val systemColor = colors.onSurfaceVariant.copy(alpha = 0.58f)
+    val toolsColor = Color(0xFF9C83F7)
+    val chatColor = Color(0xFF548FF6)
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            Text("~" + stringResource(R.string.context_window_tokens, compactContextWindowTokens(usage.usedTokens),
+                compactContextWindowTokens(usage.capacity)), style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold)
+        }
+        Canvas(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+            .background(colors.onSurfaceVariant.copy(alpha = .1f))) {
+            var x = 0f
+            fun segment(tokens: Int, color: Color) {
+                val width = (size.width * tokens.toFloat() / usage.capacity).coerceIn(0f, (size.width - x).coerceAtLeast(0f))
+                if (width > 0f) drawRect(color, Offset(x, 0f), Size(width, size.height))
+                x += width
+            }
+            if (parts != null) {
+                segment(parts.system, systemColor)
+                segment(parts.tools, toolsColor)
+                segment(parts.messages, chatColor)
+            } else segment(usage.usedTokens, chatColor)
+        }
+        if (parts != null) {
+            ContextDetailRow(systemColor, stringResource(R.string.context_system), parts.system)
+            ContextDetailRow(toolsColor, stringResource(R.string.context_tools), parts.tools)
+            ContextDetailRow(chatColor, stringResource(R.string.context_messages), parts.messages)
+        }
+    }
+}
+
+@Composable
+private fun ContextDetailRow(color: Color, label: String, tokens: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(9.dp).background(color, RoundedCornerShape(2.dp)))
+        Spacer(Modifier.width(8.dp))
+        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("~" + compactContextWindowTokens(tokens), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
 /** Formats large token counts compactly without locale-dependent decimal separators. */
 internal fun compactContextWindowTokens(tokens: Int): String {
     val count = tokens.coerceAtLeast(0).toLong()
     if (count < 1_000L) return NumberFormat.getIntegerInstance(Locale.ROOT).format(count)
 
     val (scale, suffix) = when {
-        count < 1_000_000L -> 1_000L to "k"
-        count < 1_000_000_000L -> 1_000_000L to "m"
-        else -> 1_000_000_000L to "b"
+        count < 999_950L -> 1_000L to "K"
+        count < 999_950_000L -> 1_000_000L to "M"
+        else -> 1_000_000_000L to "B"
     }
     val formatter = DecimalFormat("0.#", DecimalFormatSymbols.getInstance(Locale.ROOT))
     return formatter.format(count.toDouble() / scale) + suffix

@@ -73,8 +73,9 @@ class ChatScreenContractTest {
         assertTrue(composer.contains("Icons.Default.Add"))
         assertTrue(composer.contains("R.string.upload_file"))
         assertTrue(composer.contains("pendingAttachment"))
-        assertTrue(composer.contains("onClick = onPickAttachment"))
-        assertTrue(composer.contains("FlowIconButton(onClick = onClearAttachment"))
+        assertTrue(composer.contains("onPickAttachment(AttachmentSource.Image)"))
+        assertTrue(composer.contains("onPickAttachment(AttachmentSource.File)"))
+        assertTrue(composer.contains("AttachmentStrip(pendingAttachments, onRemoveAttachment)"))
     }
 
     @Test
@@ -807,8 +808,8 @@ class ChatScreenContractTest {
         val source = File("src/main/java/com/flowchat/app/presentation/chat/ChatScreen.kt").readText()
         val composer = source.substring(source.indexOf("internal fun MessageComposer("),
             source.indexOf("private fun ModelSwitchButton("))
-        assertTrue(composer.contains("val hasInput = value.isNotBlank() || pendingAttachment != null"))
-        assertTrue(composer.contains("if (value.isBlank() && pendingAttachment == null) return"))
+        assertTrue(composer.contains("val hasInput = value.isNotBlank() || pendingAttachments.isNotEmpty()"))
+        assertTrue(composer.contains("if (value.isBlank() && pendingAttachments.isEmpty()) return"))
         assertTrue(composer.contains("onClick = if (isStreaming) onStop else ::submitMessage"))
         assertTrue(composer.contains("enabled = (enabled && hasInput && !isAttachmentLoading) || isStreaming"))
     }
@@ -822,7 +823,7 @@ class ChatScreenContractTest {
 
         assertTrue(composerBlock.contains("fun submitMessage()"))
         assertTrue(composerBlock.contains("if (!enabled) return"))
-        assertTrue(composerBlock.contains("if (value.isBlank() && pendingAttachment == null) return"))
+        assertTrue(composerBlock.contains("if (value.isBlank() && pendingAttachments.isEmpty()) return"))
         assertTrue(composerBlock.contains("onSend()"))
         assertTrue(composerBlock.contains("onValueChange(\"\")"))
         assertTrue(composerBlock.contains("keyboardActions = KeyboardActions(onSend = { submitMessage() })"))

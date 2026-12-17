@@ -65,8 +65,9 @@ class ChatViewModel @Inject constructor(internal val runtime: ChatTaskRuntime) :
     fun deleteMemory(id: String) = runtime.deleteMemory(id)
     fun clearMemories() = runtime.clearMemories()
     fun attachTextFile(name: String, text: String) = runtime.attachTextFile(name, text)
-    fun loadAttachment(reader: () -> ExtractedAttachment, errorText: (Throwable) -> String) = runtime.loadAttachment(reader, errorText)
-    fun clearAttachment() = runtime.clearAttachment()
+    fun loadAttachments(owner: String, readers: List<() -> ExtractedAttachment>, errorText: (Throwable) -> String) =
+        runtime.loadAttachments(owner, readers, errorText)
+    fun removeAttachment(attachment: PendingAttachment) = runtime.removeAttachment(attachment)
     fun reportError(message: String) = runtime.reportError(message)
     fun dismissUsageAccessPermissionRequest() = runtime.dismissUsageAccessPermissionRequest()
     fun selectConversation(id: String) = runtime.selectConversation(id)

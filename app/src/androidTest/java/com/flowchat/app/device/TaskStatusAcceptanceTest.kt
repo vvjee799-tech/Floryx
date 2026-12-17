@@ -111,8 +111,8 @@ class TaskStatusAcceptanceTest {
                         val current = state.value
                         val status = TaskPresentation.from(current)
                         Scaffold(topBar = { TopAppBar(title = { Text("Floryx") }) }, bottomBar = {
-                            MessageComposer(input.value, null, false, true, current.isStreaming, emptyList(), owner,
-                                { input.value = it }, {}, actions.stop, {}, {}, onPickAttachment = {}, onClearAttachment = {},
+                            MessageComposer(input.value, emptyList(), false, true, current.isStreaming, emptyList(), owner,
+                                { input.value = it }, {}, actions.stop, {}, {}, onPickAttachment = {}, onRemoveAttachment = {},
                                 onSelectModel = { _, _ -> })
                         }) { padding ->
                             MessageList(current.messages, null, null, false,

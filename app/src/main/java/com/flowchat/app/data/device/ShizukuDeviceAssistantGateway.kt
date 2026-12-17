@@ -331,10 +331,7 @@ class ShizukuDeviceAssistantGateway @Inject constructor(
     }
 
     override fun openAccessibilitySettings() {
-        context.startActivity(
-            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
+        com.flowchat.app.presentation.common.PermissionSettingsNavigator.openAccessibilitySettings(context)
     }
 
     override suspend fun reconnectAccessibilityAfterStop() {

@@ -7,7 +7,7 @@
   <p>Android 端侧多模态 AI 执行客户端，集成多协议模型推理、屏幕视觉与无障碍操控、用户态 Alpine Linux 及 SAF 文件工作区。</p>
 
   <p>
-    <a href="https://github.com/vvjee799-tech/Floryx/releases/tag/v1.4.1"><img src="https://img.shields.io/badge/release-v1.4.1-18181b?style=flat-square&labelColor=09090b" alt="Release v1.4.1" /></a>
+    <a href="https://github.com/vvjee799-tech/Floryx/releases/tag/v1.5.0"><img src="https://img.shields.io/badge/release-v1.5.0-18181b?style=flat-square&labelColor=09090b" alt="Release v1.5.0" /></a>
     <img src="https://img.shields.io/badge/android-8.0%2B%20(API%2026%2B)-18181b?style=flat-square&labelColor=09090b" alt="Android 8.0+ (API 26+)" />
     <img src="https://img.shields.io/badge/stack-Kotlin%202.0%20%7C%20Compose-18181b?style=flat-square&labelColor=09090b" alt="Kotlin 2.0 | Compose" />
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square&labelColor=09090b" alt="MIT License" /></a>
@@ -135,7 +135,7 @@ Floryx (`com.floryx.app`) 将模型协议接入、屏幕感知与设备交互、
 
 - **原生语音桥接（`native-voice-bridge/`）**：
   - 通过签名校验受保护的 `ContentProvider` 复用系统原生唤醒、语音转写与播报音色，支持口述改口、同会话短跟进、跨应用卡片自动让位与防双助手抢答。
-  - 桥接模块（`com.floryx.nativevoicebridge`）与主应用之间强制执行 `PackageManager.SIGNATURE_MATCH` 校验；GitHub Release 附带同证书签名的 `Floryx-VoiceBridge-v1.4.1.apk`。未安装该模块时，外部应用无法调用此端点。完整步骤与兼容性说明见 [docs/native-voice-bridge.md](docs/native-voice-bridge.md)。
+  - 桥接模块（`com.floryx.nativevoicebridge`）与主应用之间强制执行 `PackageManager.SIGNATURE_MATCH` 校验；GitHub Release 附带同证书签名的 `Floryx-VoiceBridge-v1.5.0.apk`。未安装该模块时，外部应用无法调用此端点。完整步骤与兼容性说明见 [docs/native-voice-bridge.md](docs/native-voice-bridge.md)。
 - **后台独立副屏执行**：默认关闭的实验特性，需要 Android 15+、Root、Power 模式与无障碍权限，且部分第三方应用不支持副屏渲染。
 - **用量与余额看板**：账户余额查询当前仅支持 DeepSeek 官方 API。
 - **X-ASR 离线唤醒原型**：仅在显式配置外部 `sherpa-onnx`（`2.0.2`）构建参数时参与 Debug 编译，不包含在默认 Release 正式包中。
@@ -152,12 +152,12 @@ Floryx (`com.floryx.app`) 将模型协议接入、屏幕感知与设备交互、
 
 | 产物 | 包名与说明 | 下载链接 |
 | --- | --- | --- |
-| `Floryx-v1.4.1.apk` | 正式版主应用（`com.floryx.app`，`v1.4.1 (8)`，Release + R8，普通用户仅需安装此包） | [下载 APK](https://github.com/vvjee799-tech/Floryx/releases/download/v1.4.1/Floryx-v1.4.1.apk) |
-| `Floryx-VoiceBridge-v1.4.1.apk` | 实验语音桥接（`com.floryx.nativevoicebridge`，同签名配对，需 Root + LSPosed） | [下载 APK](https://github.com/vvjee799-tech/Floryx/releases/download/v1.4.1/Floryx-VoiceBridge-v1.4.1.apk) |
-| `SHA256SUMS.txt` | 正式版 APK 校验摘要 | [查看校验文件](https://github.com/vvjee799-tech/Floryx/releases/download/v1.4.1/SHA256SUMS.txt) |
+| `Floryx-v1.5.0.apk` | 正式版主应用（`com.floryx.app`，`v1.5.0 (9)`，Release + R8，普通用户仅需安装此包） | [下载 APK](https://github.com/vvjee799-tech/Floryx/releases/download/v1.5.0/Floryx-v1.5.0.apk) |
+| `Floryx-VoiceBridge-v1.5.0.apk` | 实验语音桥接（`com.floryx.nativevoicebridge`，同签名配对，需 Root + LSPosed） | [下载 APK](https://github.com/vvjee799-tech/Floryx/releases/download/v1.5.0/Floryx-VoiceBridge-v1.5.0.apk) |
+| `SHA256SUMS.txt` | 正式版 APK 校验摘要 | [查看校验文件](https://github.com/vvjee799-tech/Floryx/releases/download/v1.5.0/SHA256SUMS.txt) |
 
 > [!NOTE]
-> 已安装 `v1.0.0 - v1.4.0`（`com.floryx.app`）的用户可直接覆盖升级并保留本地对话、模型配置与权限授权；若此前使用的是早期 `com.flowchat.app` 或 `.debug` 测试包，因包名不同会共存安装、互不覆盖。
+> 已安装 `v1.0.0 - v1.4.1`（`com.floryx.app`）的用户可直接覆盖升级并保留本地对话、模型配置与权限授权；若此前使用的是早期 `com.flowchat.app` 或 `.debug` 测试包，因包名不同会共存安装、互不覆盖。
 
 ### 初始化步骤
 
@@ -202,7 +202,7 @@ Floryx (`com.floryx.app`) 将模型协议接入、屏幕感知与设备交互、
 | 依赖注入与存储 | Hilt `2.52`, Room `2.6.1` (`FlowChatDatabase` v20), DataStore Preferences `1.1.1` |
 | 网络与序列化 | Ktor `2.3.12` (CIO / OkHttp), Kotlinx Serialization `1.7.3`, SSE |
 | 系统桥接与运行时 | AccessibilityService, Shizuku `13.1.5`, libsu `6.0.0`, PRoot `5.1.107.98`, Alpine `3.24.2` |
-| 测试与静态检查 | 181 个本地单元测试文件（1,277 项 `@Test` 用例）, Android Lint + [tools/check_lint_delta.py](tools/check_lint_delta.py) |
+| 测试与静态检查 | 184 个本地单元测试文件（1,300 项 `@Test` 用例）, Android Lint + [tools/check_lint_delta.py](tools/check_lint_delta.py) |
 
 构建环境要求 **JDK 21** 与 **Android SDK 35**（在 `local.properties` 配置 `sdk.dir` 或设置 `ANDROID_HOME`）：
 

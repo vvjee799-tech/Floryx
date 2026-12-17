@@ -6,6 +6,7 @@ import com.flowchat.app.data.network.toWireBody
 import com.flowchat.app.data.network.ModelProtocol
 import com.flowchat.app.data.network.protocolFor
 import com.flowchat.app.domain.model.ChatRequest
+import com.flowchat.app.domain.model.ContextBreakdown
 import com.flowchat.app.domain.model.ProviderConfig
 import com.flowchat.app.domain.model.ChatRequestMessage
 import com.flowchat.app.domain.provider.DeepSeekContextProfile
@@ -52,13 +53,21 @@ object ContextBudget {
         is JsonPrimitive -> text(element.content) + 1
     }
 
+    private fun legacyMessage(message: ChatRequestMessage): Int =
+        text(message.content.orEmpty() + message.reasoningContent.orEmpty() +
+            message.toolCalls.joinToString { it.name + it.arguments } +
+            message.providerData.orEmpty().toString()) + message.images.size * ImageTokens
+
     private fun legacyRequest(request: ChatRequest): Int = BaseTokens +
         request.tools.sumOf { text(it.name + it.description + it.parameters) } +
-        request.messages.sumOf { message ->
-            text(message.content.orEmpty() + message.reasoningContent.orEmpty() +
-                message.toolCalls.joinToString { it.name + it.arguments } +
-                message.providerData.orEmpty().toString()) + message.images.size * ImageTokens
-        }
+        request.messages.sumOf(::legacyMessage)
+
+    private fun legacyBreakdown(request: ChatRequest): ContextBreakdown {
+        val tools = request.tools.sumOf { text(it.name + it.description + it.parameters) }
+        val system = BaseTokens + request.messages.filter { it.role == "system" }.sumOf(::legacyMessage)
+        val messages = request.messages.filter { it.role != "system" }.sumOf(::legacyMessage)
+        return ContextBreakdown(system, tools, messages)
+    }
 
     /** Bounded identity caches retain only each window's latest immutable message objects.
      * Both DeepSeek wire formats are additive, including tool-generated images.
@@ -69,38 +78,50 @@ object ContextBudget {
             val thinking: Boolean, val effort: com.flowchat.app.domain.model.ThinkingEffort, val hasTools: Boolean,
             val protocol: ModelProtocol)
         private class Window {
-            var request: ChatRequest? = null
-            var total = 0
+            var request: java.lang.ref.WeakReference<ChatRequest>? = null
+            var breakdown = ContextBreakdown(0, 0, 0)
             var messages = IdentityHashMap<ChatRequestMessage, Int>()
         }
         private val windows = LinkedHashMap<Key, Window>(8, 0.75f, true)
 
+        fun request(request: ChatRequest, provider: ProviderConfig?): Int =
+            if (DeepSeekContextProfile.resolve(provider, request) == null) ContextBudget.request(request, provider)
+            else breakdown(request, requireNotNull(provider)).total
+
         @Synchronized
-        fun request(request: ChatRequest, provider: ProviderConfig?): Int {
-            if (DeepSeekContextProfile.resolve(provider, request) == null) return ContextBudget.request(request, provider)
-            val key = Key(request.usageConversationId, provider!!.baseUrl, request.model,
-                request.enableThinking, request.thinkingEffort, request.tools.isNotEmpty(), request.protocolFor(provider))
-            val window = windows.getOrPut(key) { Window() }
-            if (window.request === request) return window.total
-            // The empty messages array's own cost is already in the envelope.
-            var total = BaseTokens + wireContent(request.copy(messages = emptyList()).toWireBody(provider, true, wireJson, key.protocol))
-            val input = if (key.protocol == ModelProtocol.Responses) "input" else "messages"
-            val next = IdentityHashMap<ChatRequestMessage, Int>()
-            request.messages.forEach { message ->
-                val cost = window.messages[message] ?: run {
-                    val withoutPixels = if (message.images.isEmpty()) message else message.copy(
-                        images = message.images.map { it.copy(base64 = "") })
-                    val wire = request.copy(messages = listOf(withoutPixels)).toWireBody(provider, true, wireJson, key.protocol)
-                    wireContent(wire.getValue(input)) - 2 + message.images.size * ImageTokens
+        fun breakdown(request: ChatRequest, provider: ProviderConfig): ContextBreakdown {
+            return try {
+                val key = Key(request.usageConversationId, provider.baseUrl, request.model,
+                    request.enableThinking, request.thinkingEffort, request.tools.isNotEmpty(), request.protocolFor(provider))
+                val window = windows.getOrPut(key) { Window() }
+                if (window.request?.get() === request) return window.breakdown
+                // The empty messages array's own cost is already in the envelope.
+                val envelope = request.copy(messages = emptyList()).toWireBody(provider, true, wireJson, key.protocol)
+                val tools = envelope["tools"]?.let { text("tools") + 1 + wireContent(it) } ?: 0
+                // Include request framing and the fixed estimator allowance with the system prompt.
+                var system = BaseTokens + wireContent(envelope) - tools
+                var conversation = 0
+                val input = if (key.protocol == ModelProtocol.Responses) "input" else "messages"
+                val next = IdentityHashMap<ChatRequestMessage, Int>()
+                request.messages.forEach { message ->
+                    val cost = window.messages[message] ?: run {
+                        val withoutPixels = if (message.images.isEmpty()) message else message.copy(
+                            images = message.images.map { it.copy(base64 = "") })
+                        val wire = request.copy(messages = listOf(withoutPixels)).toWireBody(provider, true, wireJson, key.protocol)
+                        wireContent(wire.getValue(input)) - 2 + message.images.size * ImageTokens
+                    }
+                    // Never retain encoded image data just to reuse a small token estimate.
+                    if (message.images.isEmpty()) next[message] = cost
+                    if (message.role == "system") system += cost else conversation += cost
                 }
-                next[message] = cost
-                total += cost
+                window.messages = next
+                window.request = java.lang.ref.WeakReference(request)
+                window.breakdown = ContextBreakdown(system, tools, conversation)
+                while (windows.size > 4) windows.remove(windows.keys.first())
+                window.breakdown
+            } catch (_: Exception) {
+                legacyBreakdown(request)
             }
-            window.messages = next
-            window.request = request
-            window.total = total
-            while (windows.size > 4) windows.remove(windows.keys.first())
-            return total
         }
     }
 }

@@ -28,29 +28,27 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun ImageAttachmentPreview(name: String, path: String, compact: Boolean = false, onRemove: (() -> Unit)? = null) {
+internal fun ImageAttachmentPreview(name: String, path: String, thumbnail: Boolean = false, onRemove: (() -> Unit)? = null) {
     var expanded by remember(path) { mutableStateOf(false) }
     val previewDescription = stringResource(R.string.preview_image, name)
-    Row(verticalAlignment = Alignment.CenterVertically,
-        modifier = if (compact) Modifier.fillMaxWidth().padding(6.dp) else Modifier.padding(4.dp)) {
-        if (compact) {
-            StoredImage(path, previewDescription, Modifier.size(64.dp)
-                .clip(RoundedCornerShape(12.dp)).clickable { expanded = true })
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)
-            }
-        } else Column(modifier = Modifier.weight(1f, fill = false)) {
-            StoredImage(path, previewDescription, Modifier.widthIn(max = 240.dp).height(156.dp)
-                .clip(RoundedCornerShape(12.dp)).clickable { expanded = true })
-            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.widthIn(max = 240.dp).padding(top = 4.dp))
-        }
-        onRemove?.let { remove ->
-            FlowIconButton(onClick = remove, modifier = Modifier.size(48.dp)) {
-                Icon(Icons.Default.Close, stringResource(R.string.remove_attachment), modifier = Modifier.size(18.dp))
+    if (thumbnail) {
+        Box(Modifier.size(76.dp)) {
+            StoredImage(path, previewDescription, Modifier.align(Alignment.Center).size(68.dp)
+                .clip(RoundedCornerShape(12.dp)).clickable { expanded = true }, crop = true)
+            if (onRemove != null) {
+                FlowIconButton(onClick = onRemove, modifier = Modifier.align(Alignment.TopEnd).size(34.dp)) {
+                    Icon(Icons.Default.Close, stringResource(R.string.remove_attachment),
+                        Modifier.size(22.dp).background(MaterialTheme.colorScheme.surface, RoundedCornerShape(12.dp))
+                            .padding(3.dp), tint = MaterialTheme.colorScheme.onSurface)
+                }
             }
         }
+    } else Column(Modifier.padding(4.dp)) {
+        StoredImage(path, previewDescription, Modifier.widthIn(max = 240.dp).height(156.dp)
+            .clip(RoundedCornerShape(12.dp)).clickable { expanded = true })
+        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.labelMedium,
+            modifier = Modifier.widthIn(max = 240.dp).padding(top = 4.dp))
     }
     if (expanded) Dialog(onDismissRequest = { expanded = false }) {
         Surface(shape = RoundedCornerShape(20.dp), tonalElevation = 6.dp) {
@@ -69,7 +67,7 @@ internal fun ImageAttachmentPreview(name: String, path: String, compact: Boolean
 }
 
 @Composable
-private fun StoredImage(path: String, description: String, modifier: Modifier, large: Boolean = false) {
+private fun StoredImage(path: String, description: String, modifier: Modifier, large: Boolean = false, crop: Boolean = false) {
     val context = LocalContext.current.applicationContext
     var state by remember(path, large) { mutableStateOf<Pair<Boolean, ImageBitmap?>>(false to null) }
     LaunchedEffect(path, large) {
@@ -88,7 +86,7 @@ private fun StoredImage(path: String, description: String, modifier: Modifier, l
     }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
         state.second?.let { bitmap ->
-            Image(bitmap, description, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            Image(bitmap, description, Modifier.fillMaxSize(), contentScale = if (crop) ContentScale.Crop else ContentScale.Fit)
         } ?: if (state.first) Text(stringResource(R.string.image_unavailable), style = MaterialTheme.typography.labelSmall,
             modifier = Modifier.padding(12.dp)) else CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
     }

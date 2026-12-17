@@ -97,8 +97,8 @@ class ProviderModelSelectionDiagnosticTest {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { it.setContent { FlowChatTheme(AppAppearance.Dark) {
                     Box(Modifier.fillMaxSize()) {
-                        MessageComposer("", null, false, true, false, listOf(saved), conversation,
-                            {}, {}, {}, {}, {}, onPickAttachment = {}, onClearAttachment = {},
+                        MessageComposer("", emptyList(), false, true, false, listOf(saved), conversation,
+                            {}, {}, {}, {}, {}, onPickAttachment = {}, onRemoveAttachment = {},
                             onSelectModel = { _, model -> selected = model }, imeVisibleOverride = true)
                     }
                 } } }

@@ -48,7 +48,7 @@ class TaskContextManagerTest {
         override suspend fun updateConversationModel(id: String, providerId: String, modelName: String) = Unit
         override suspend fun updateConversationTitle(id: String, title: String) = Unit
         override suspend fun appendMessage(conversationId: String, role: MessageRole, content: String, status: MessageStatus, modelName: String?,
-            attachmentName: String?, attachmentText: String?, attachmentImagePath: String?, attachmentMimeType: String?): Message = error("unused")
+            attachmentName: String?, attachmentText: String?, attachmentImagePath: String?, attachmentMimeType: String?, additionalAttachments: List<com.flowchat.app.domain.model.MessageAttachment>): Message = error("unused")
         override suspend fun updateMessage(id: String, content: String, status: MessageStatus, reasoningContent: String,
             reasoningDurationMillis: Long?, replyPhase: ReplyPhase?) = Unit
         override suspend fun markMessageFailed(id: String, error: String) = Unit
@@ -515,7 +515,7 @@ class TaskContextManagerTest {
         assertTrue(usage.usedTokens > 100_000)
         assertEquals(1_000_000, usage.modelWindowTokens)
         assertEquals(65_536, usage.outputReserveTokens)
-        assertEquals(884_464, usage.totalTokens)
+        assertEquals(1_000_000, usage.totalTokens)
         assertFalse(manager.shouldCompact(request, official))
         manager.requireFits(request, chat.id, official)
         assertTrue(client.requests.isEmpty())
@@ -523,7 +523,12 @@ class TaskContextManagerTest {
     }
 
     @Test fun thirdPartyV41KeepsLargeHistoryAndSharesTheDisplayedCompactionAndSendBudgets() = runTest {
-        val gateway = provider.copy(baseUrl = "https://gateway.test/compatible-mode/v1", defaultModel = "deepseek-v4.1-flash-1017")
+        verifyThirdPartyHistory("deepseek-v4.1-flash-1017")
+        verifyThirdPartyHistory("deepseek-ai/DeepSeek-V4.1-Flash-1214")
+    }
+
+    private suspend fun verifyThirdPartyHistory(model: String) {
+        val gateway = provider.copy(baseUrl = "https://gateway.test/compatible-mode/v1", defaultModel = model)
         val chat = conversation.copy(modelName = gateway.defaultModel)
         val rows = (1..20).flatMap { index -> listOf(
             Message(id = "gateway-u$index", conversationId = chat.id, role = MessageRole.User, content = "Q $index"),
@@ -538,33 +543,50 @@ class TaskContextManagerTest {
         assertNull(prepared.checkpoint)
         assertTrue(usage.usedTokens > 100_000)
         assertEquals(1_000_000, usage.modelWindowTokens)
-        assertEquals(884_464, usage.totalTokens)
+        assertEquals(1_000_000, usage.totalTokens)
         assertEquals(65_536, usage.outputReserveTokens)
         assertFalse(manager.shouldCompact(request, gateway))
         manager.requireFits(request, chat.id, gateway)
-        val huge = request.copy(messages = listOf(ChatRequestMessage("user", "x".repeat(2_700_000))))
+        val huge = request.copy(messages = listOf(ChatRequestMessage("user", "x".repeat(2_940_000))))
         assertTrue(manager.shouldCompact(huge, gateway))
         assertThrows(IllegalStateException::class.java) { manager.requireFits(huge, chat.id, gateway) }
-        assertEquals(818_928, manager.contextWindow(request.copy(thinkingEffort = ThinkingEffort.Max), gateway).totalTokens)
-        assertEquals(941_808, manager.contextWindow(request.copy(enableThinking = false), gateway).totalTokens)
+        assertEquals(131_072, manager.contextWindow(request.copy(thinkingEffort = ThinkingEffort.Max), gateway).outputReserveTokens)
+        assertEquals(8_192, manager.contextWindow(request.copy(enableThinking = false), gateway).outputReserveTokens)
         assertTrue(client.requests.isEmpty())
     }
 
-    @Test fun deepSeekWatermarksFollowOutputAndThinkingChangesAndHardBudgetIsEnforced() {
-        val official = provider.copy(baseUrl = "https://api.deepseek.com", defaultModel = "deepseek-flash")
-        val manager = TaskContextManager(Client(), Repo(emptyList()))
-        fun near(tokens: Int) = ChatRequest(official.defaultModel,
-            listOf(ChatRequestMessage("user", "x".repeat((tokens - 1_024) * 3))), 0.7, 1.0, null, usageConversationId = "c")
-        manager.recordCompaction(near(800_000), official)
-        val at720k = near(720_000)
-        assertFalse(manager.shouldCompact(at720k, official))
-        assertTrue(manager.shouldCompact(at720k.copy(thinkingEffort = ThinkingEffort.Max), official))
-        assertTrue(manager.shouldCompact(at720k.copy(maxTokens = 393_216), official))
-        assertFalse(manager.shouldCompact(at720k.copy(enableThinking = false), official))
-        assertThrows(IllegalStateException::class.java) { manager.requireFits(near(900_000), "c", official) }
-        manager.requireFits(near(900_000).copy(enableThinking = false), "c", official)
-        assertTrue(manager.shouldCompact(near(845_000), official))
-        assertEquals(120_000L, manager.limitsFor(at720k, official).summaryTimeoutMillis)
+    @Test fun deepSeekKeepsFullWindowAndCapsEachDispatchWithoutChangingSettings() {
+        for ((url, model) in listOf(
+            "https://api.deepseek.com" to "deepseek-flash",
+            "https://gateway.test/compatible-mode/v1" to "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+        )) {
+            val endpoint = provider.copy(baseUrl = url, defaultModel = model)
+            val manager = TaskContextManager(Client(), Repo(emptyList()))
+            fun near(tokens: Int) = ChatRequest(model, listOf(ChatRequestMessage("system", "system"),
+                ChatRequestMessage("user", "x".repeat((tokens - 1_024) * 3))), 0.7, 1.0, 384_000,
+                tools = listOf(ChatToolDefinition("read", "some tool", buildJsonObject {})), usageConversationId = "c")
+            val short = near(500_000)
+            assertFalse(manager.shouldCompact(short, endpoint))
+            assertEquals(384_000, manager.forDispatch(short, endpoint).maxTokens)
+            val long = near(720_000)
+            val meter = manager.contextWindow(long, endpoint)
+            assertEquals(1_000_000, meter.totalTokens)
+            assertEquals(72, meter.usedPercent)
+            val parts = requireNotNull(meter.breakdown)
+            assertTrue(parts.system > 0 && parts.tools > 0 && parts.messages > 710_000)
+            assertEquals(meter.usedTokens, parts.total)
+            assertFalse(manager.shouldCompact(long, endpoint))
+            val capped = manager.forDispatch(long, endpoint)
+            assertEquals(950_000 - meter.usedTokens, capped.maxTokens)
+            assertEquals(capped.maxTokens, meter.outputReserveTokens)
+            assertEquals(384_000, long.maxTokens)
+            assertEquals(256, manager.forDispatch(long.copy(maxTokens = 256), endpoint).maxTokens)
+            assertTrue(manager.shouldCompact(near(845_000), endpoint))
+            manager.requireFits(near(900_000), "c", endpoint)
+            assertThrows(IllegalStateException::class.java) { manager.requireFits(near(960_000), "c", endpoint) }
+            assertThrows(IllegalStateException::class.java) { manager.forDispatch(near(960_000), endpoint) }
+            assertEquals(120_000L, manager.limitsFor(long, endpoint).summaryTimeoutMillis)
+        }
     }
 
     @Test fun deepSeekCompactsByTokenSuffixWithBoundedLargeBatchesAndPreservesMoreThanFourTurns() = runTest {

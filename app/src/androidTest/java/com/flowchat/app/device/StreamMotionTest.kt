@@ -133,9 +133,9 @@ class StreamMotionTest {
         compose.setContent {
             FlowChatTheme(AppAppearance.Light) {
                 Scaffold(bottomBar = {
-                    MessageComposer("", null, false, true, reply.value.status == MessageStatus.Streaming,
+                    MessageComposer("", emptyList(), false, true, reply.value.status == MessageStatus.Streaming,
                         emptyList(), conversation, {}, {}, {}, {}, {}, onPickAttachment = {},
-                        onClearAttachment = {}, onSelectModel = { _, _ -> })
+                        onRemoveAttachment = {}, onSelectModel = { _, _ -> })
                 }) { padding ->
                     MessageList(listOf(user, reply.value), null, null, false,
                         Modifier.fillMaxSize().padding(padding).padding(horizontal = 24.dp))

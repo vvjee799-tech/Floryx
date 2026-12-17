@@ -66,6 +66,9 @@ object CheckpointCodec {
             put("image_reference", it)
             put("image", "An image was attached; pixels are not part of this summary.")
         }
+        if (message.additionalAttachments.isNotEmpty()) {
+            put("additional_attachments", json.encodeToJsonElement(message.additionalAttachments))
+        }
         message.executionContext?.let { put("tool_evidence", it) }
     }
 

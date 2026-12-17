@@ -3752,22 +3752,30 @@ class ChatTaskRuntimeTest {
         vm.updateInput("Draft " + "x".repeat(120_000))
         advanceUntilIdle()
         assertEquals(1_000_000, vm.uiState.value.contextWindow!!.modelWindowTokens)
-        assertEquals(884_464, vm.uiState.value.contextWindow!!.totalTokens)
+        assertEquals(1_000_000, vm.uiState.value.contextWindow!!.totalTokens)
+        assertEquals(65_536, vm.uiState.value.contextWindow!!.outputReserveTokens)
         assertTrue(vm.uiState.value.contextWindow!!.usedTokens > 40_000)
         vm.setThinkingEffort(com.flowchat.app.domain.model.ThinkingEffort.Max)
         advanceUntilIdle()
-        assertEquals(818_928, vm.uiState.value.contextWindow!!.totalTokens)
+        assertEquals(1_000_000, vm.uiState.value.contextWindow!!.totalTokens)
+        assertEquals(131_072, vm.uiState.value.contextWindow!!.outputReserveTokens)
         vm.setThinkingEnabled(false)
         advanceUntilIdle()
-        assertEquals(941_808, vm.uiState.value.contextWindow!!.totalTokens)
+        assertEquals(1_000_000, vm.uiState.value.contextWindow!!.totalTokens)
+        assertEquals(8_192, vm.uiState.value.contextWindow!!.outputReserveTokens)
         vm.updateConversationSettings("", null, false, "", 0.7, 1.0, 256)
         advanceUntilIdle()
-        assertEquals(949_744, vm.uiState.value.contextWindow!!.totalTokens)
+        assertEquals(1_000_000, vm.uiState.value.contextWindow!!.totalTokens)
         assertEquals(256, vm.uiState.value.contextWindow!!.outputReserveTokens)
         vm.updateConversationModel(provider, "deepseek-chat")
         advanceUntilIdle()
         assertEquals(64_000, vm.uiState.value.contextWindow!!.totalTokens)
         assertEquals(null, vm.uiState.value.contextWindow!!.modelWindowTokens)
+        vm.updateConversationModel(provider, "deepseek-v4.1-flash-1214")
+        advanceUntilIdle()
+        val window = requireNotNull(vm.uiState.value.contextWindow)
+        assertEquals("1M", compactContextWindowTokens(requireNotNull(window.modelWindowTokens)))
+        assertEquals(1_000_000, window.totalTokens)
         assertTrue(client.requests.isEmpty())
         collection.cancel()
     }
@@ -4481,6 +4489,85 @@ class ChatTaskRuntimeTest {
         collection.cancel()
     }
 
+    @Test fun batchAppendsToSingleSelectionSkipsFailedFileAndRemovesOnlyOneBeforeSend() = runTest(dispatcher) {
+        val (a, _) = twoConversations()
+        val repository = FakeChatRepository(listOf(a), a)
+        val client = FakeChatCompletionClient(listOf(listOf(ChatDelta.Content("ok"), ChatDelta.Done)))
+        val vm = conversationTestViewModel(repository, client)
+        val collection = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+        vm.selectConversation(a.id)
+        vm.attachTextFile("one.txt", "first document")
+        vm.loadAttachments(a.id, listOf(
+            { com.flowchat.app.data.attachment.ExtractedAttachment("two.txt", "remove me") },
+            { error("unreadable") },
+            { com.flowchat.app.data.attachment.ExtractedAttachment("three.txt", "last document") }
+        )) { it.message.orEmpty() }
+        val ready = vm.uiState.first { !it.isAttachmentLoading && it.errorMessage != null }
+        assertEquals("unreadable", ready.errorMessage)
+        val selected = ready.pendingAttachments
+        assertEquals(listOf("one.txt", "two.txt", "three.txt"), selected.map { it.name })
+        vm.removeAttachment(selected[1])
+        advanceUntilIdle()
+        vm.send()
+        advanceUntilIdle()
+        val saved = repository.messagesFor(a.id).first { it.role == MessageRole.User }
+        assertEquals(listOf("one.txt", "three.txt"), saved.attachments.map { it.name })
+        val content = requireNotNull(client.requests.first().messages.last { it.role == "user" }.content)
+        assertTrue("first document" in content && "last document" in content && "remove me" !in content)
+        assertTrue(vm.uiState.value.pendingAttachments.isEmpty())
+        collection.cancel()
+    }
+
+    @Test fun attachmentRemovalMatchesIdClearClearsAllAndConcurrentRemovalRevalidatesBatch() = runTest(dispatcher) {
+        val (a, _) = twoConversations()
+        val repository = FakeChatRepository(listOf(a), a)
+        val vm = conversationTestViewModel(repository, FakeChatCompletionClient())
+        val collection = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+        vm.selectConversation(a.id)
+
+        vm.attachTextFile("one.txt", "first")
+        vm.attachTextFile("two.txt", "second")
+        advanceUntilIdle()
+        val items = vm.uiState.value.pendingAttachments
+        assertEquals(2, items.size)
+        vm.removeAttachment(items[0].copy(name = "stale-copy"))
+        advanceUntilIdle()
+        assertEquals(listOf("two.txt"), vm.uiState.value.pendingAttachments.map { it.name })
+        vm.clearAttachment()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.pendingAttachments.isEmpty())
+
+        // Concurrent removal during IO loading must re-check against the live draft instead of stale baseline.
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val oversized = "x".repeat(700_000)
+        vm.attachTextFile("big-1.txt", oversized)
+        advanceUntilIdle()
+        val firstBig = vm.uiState.value.pendingAttachments.single()
+        vm.loadAttachments(a.id, listOf({
+            started.countDown()
+            check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            com.flowchat.app.data.attachment.ExtractedAttachment("big-2.txt", oversized)
+        })) { it.message.orEmpty() }
+        testScheduler.runCurrent()
+        assertTrue(kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            started.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        })
+        vm.removeAttachment(firstBig)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.pendingAttachments.isEmpty())
+        release.countDown()
+        val done = vm.uiState.first { !it.isAttachmentLoading }
+        assertNull(done.errorMessage)
+        assertEquals(listOf("big-2.txt"), done.pendingAttachments.map { it.name })
+
+        assertEquals("1M", compactContextWindowTokens(999_950))
+        assertEquals("1.5B", compactContextWindowTokens(1_500_000_000))
+        collection.cancel()
+    }
+
     @Test fun asynchronousAttachmentLoadReturnsToItsOriginalConversation() = runTest(dispatcher) {
         val (a, b) = twoConversations()
         val repository = FakeChatRepository(listOf(a, b), a)
@@ -5093,6 +5180,80 @@ class ChatTaskRuntimeTest {
         collection.cancel()
     }
 
+    @Test
+    fun stoppingDuringActiveToolExecutionMarksRunningToolStepCancelledAndStopsMessageCleanly() = runTest(dispatcher) {
+        val gateway = FakeDeviceAssistantGateway().apply {
+            observationGate = kotlinx.coroutines.CompletableDeferred()
+        }
+        val client = FakeChatCompletionClient(listOf(
+            listOf(
+                ChatDelta.Reasoning("先查看当前页面"),
+                ChatDelta.ToolCalls(listOf(ChatToolCall("obs-stop-1", AgentToolDefinitions.ObserveScreenToolName, """{"include_image":false}""")))
+            )
+        ))
+        val vm = deviceTestViewModel(client, gateway, memoryEnabled = false)
+        val collection = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.updateInput("查看当前页面")
+        vm.send()
+        advanceUntilIdle()
+
+        val streamingAssistant = vm.uiState.value.messages.last { it.role == MessageRole.Assistant }
+        val runningStep = streamingAssistant.blocks.filterIsInstance<MessageBlock.ToolStep>().single()
+        assertEquals(ToolStepStatus.Running, runningStep.status)
+
+        vm.stop()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isStreaming)
+        assertTrue(vm.uiState.value.runningConversationIds.isEmpty())
+        val stoppedAssistant = vm.uiState.value.messages.last { it.role == MessageRole.Assistant }
+        assertEquals(MessageStatus.Stopped, stoppedAssistant.status)
+        val cancelledStep = stoppedAssistant.blocks.filterIsInstance<MessageBlock.ToolStep>().single()
+        assertEquals(ToolStepStatus.Cancelled, cancelledStep.status)
+        collection.cancel()
+    }
+
+    @Test
+    fun sendMessageRefreshesAccessibilityBeforeSnapshottingSafetyRevision() = runTest(dispatcher) {
+        var preTurnLossPending = true
+        val gateway = FakeDeviceAssistantGateway().apply {
+            onRefreshAccessibility = {
+                if (preTurnLossPending) {
+                    preTurnLossPending = false
+                    safetyState.value = safetyState.value.copy(
+                        revision = safetyState.value.revision + 1,
+                        reason = DeviceSafetyReason.AccessibilityLost
+                    )
+                }
+            }
+        }
+        val client = FakeChatCompletionClient(listOf(
+            listOf(
+                ChatDelta.ToolCalls(listOf(ChatToolCall("dev-1", AgentToolDefinitions.DeviceStatusToolName, "{}")))
+            ),
+            listOf(
+                ChatDelta.Content("状态正常。"),
+                ChatDelta.Done
+            )
+        ))
+        val vm = deviceTestViewModel(client, gateway, memoryEnabled = false)
+        val collection = backgroundScope.launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.updateInput("检查手机状态")
+        vm.send()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.deviceTaskPaused)
+        assertNull(vm.uiState.value.errorMessage)
+        val assistant = vm.uiState.value.messages.last { it.role == MessageRole.Assistant }
+        assertEquals(MessageStatus.Complete, assistant.status)
+        assertEquals("状态正常。", assistant.content)
+        collection.cancel()
+    }
+
     private class RecoveryEffectAdapter(private val originalResolution: TaskEffectResolution) : TaskEffectAdapter {
         override val id = "test-submission"
         override val version = 1
@@ -5262,7 +5423,7 @@ class ChatTaskRuntimeTest {
             attachmentName: String?,
             attachmentText: String?,
             attachmentImagePath: String?,
-            attachmentMimeType: String?
+            attachmentMimeType: String?, additionalAttachments: List<com.flowchat.app.domain.model.MessageAttachment>
         ): Message {
             beforeAppendMessage?.invoke(conversationId, role, status)
             val message = Message(
@@ -5272,7 +5433,7 @@ class ChatTaskRuntimeTest {
                 attachmentName = attachmentName,
                 attachmentText = attachmentText,
                 attachmentImagePath = attachmentImagePath,
-                attachmentMimeType = attachmentMimeType,
+                attachmentMimeType = attachmentMimeType, additionalAttachments = additionalAttachments,
                 status = status,
                 modelName = modelName
             )
@@ -5458,6 +5619,7 @@ class ChatTaskRuntimeTest {
         var backCount = 0
         var reconnectCalls = 0
         var onReconnect: (() -> Unit)? = null
+        var onRefreshAccessibility: (() -> Unit)? = null
         var reconnectGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var publicAppCalls = 0
         var publicAppResult = DeviceToolResult(true, "prefill only", actionOutcome = com.flowchat.app.domain.device.DeviceActionOutcome.ProgressObserved)
@@ -5467,6 +5629,7 @@ class ChatTaskRuntimeTest {
         }
 
         override fun refreshConnection() = Unit
+        override fun refreshAccessibilityConnection() { onRefreshAccessibility?.invoke() }
         override fun requestPermission() = Unit
         override suspend fun reconnectAccessibilityAfterStop() {
             reconnectCalls++

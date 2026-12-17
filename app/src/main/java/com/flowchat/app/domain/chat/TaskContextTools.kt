@@ -62,7 +62,14 @@ object TaskContextTools {
                         val contentLimit = recordBudget / 4
                         put("content", CheckpointCodec.excerpt(message.content, contentLimit))
                         if (message.content.length > contentLimit) put("content_length", message.content.length)
-                        message.attachmentText?.let { put("attachment_excerpt", CheckpointCodec.excerpt(it, contentLimit)) }
+                        if (message.additionalAttachments.isEmpty()) {
+                            message.attachmentText?.let { put("attachment_excerpt", CheckpointCodec.excerpt(it, contentLimit)) }
+                        } else {
+                            val excerpt = message.attachments.mapIndexed { i, part ->
+                                "[$i] " + part.name + " " + part.text.orEmpty().take(contentLimit / message.attachments.size)
+                            }.joinToString("\n")
+                            put("attachment_excerpt", CheckpointCodec.excerpt(excerpt, contentLimit))
+                        }
                         message.executionContext?.let { put("tool_evidence", CheckpointCodec.excerpt(it, recordBudget / 2)) }
                     }
                 })

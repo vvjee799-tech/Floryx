@@ -1,0 +1,63 @@
+<resources>
+    <string name="permission_guide_title">开启「%1$s」需要权限</string>
+    <string name="permission_guide_feature_floating_ball">悬浮球</string>
+    <string name="permission_guide_feature_photo_answer">答题模式</string>
+    <string name="permission_guide_feature_power_mode">手机操作</string>
+    <string name="permission_guide_feature_background_execution">后台执行</string>
+    <string name="permission_guide_feature_schedule">定时计划</string>
+
+    <plurals name="permission_guide_subtitle_remaining">
+        <item quantity="other">还差 %1$d 项必需权限，开启后将自动启用该功能。</item>
+    </plurals>
+    <string name="permission_guide_subtitle_optional">必需权限已就绪；你也可以继续配置可选增强权限，或直接开启。</string>
+    <string name="permission_guide_subtitle_unsupported">当前系统或环境不满足运行前提，请查看下方说明。</string>
+
+    <string name="permission_guide_badge_required">必需</string>
+    <string name="permission_guide_badge_optional">可选增强</string>
+    <string name="permission_guide_status_granted">已开启</string>
+    <string name="permission_guide_status_unsupported">不支持</string>
+    <string name="permission_guide_status_connecting">连接中…</string>
+
+    <string name="permission_guide_action_open">去开启</string>
+    <string name="permission_guide_action_authorize">去授权</string>
+    <string name="permission_guide_action_open_shizuku">打开 Shizuku</string>
+    <string name="permission_guide_action_download_shizuku">获取 Shizuku</string>
+
+    <string name="permission_guide_name_overlay">悬浮窗权限</string>
+    <string name="permission_guide_purpose_overlay">在其他应用界面上显示悬浮球、浮窗面板与答题横幅</string>
+    <string name="permission_guide_name_accessibility">无障碍服务</string>
+    <string name="permission_guide_purpose_accessibility">用于读取当前屏幕控件、截取画面以及执行自动化操作</string>
+    <string name="permission_guide_name_shizuku">Shizuku 授权</string>
+    <string name="permission_guide_purpose_shizuku">提供亮度、音量、强停应用与系统命令等增强操作能力</string>
+    <string name="permission_guide_name_root">Root 权限</string>
+    <string name="permission_guide_purpose_root">提供超级用户底层控制能力，后台执行需要直连 Root</string>
+    <string name="permission_guide_name_exact_alarm">精确闹钟权限</string>
+    <string name="permission_guide_purpose_exact_alarm">确保定时计划按约定时间准点触发，不被系统延迟</string>
+    <string name="permission_guide_name_notifications">通知权限</string>
+    <string name="permission_guide_purpose_notifications">用于在定时任务完成或需要查看结果时发送提醒</string>
+    <string name="permission_guide_name_android15">Android 15 及以上系统</string>
+    <string name="permission_guide_purpose_android15">独立后台执行屏依赖 Android 15 提供的副屏运行能力</string>
+
+    <string name="permission_guide_hint_overlay">点击「去开启」后，在列表找到「Floryx」并打开「允许显示在其他应用上层」。</string>
+    <string name="permission_guide_hint_accessibility">点击「去开启」后，在「已下载的应用 / 已安装的服务」中找到「Floryx」并开启服务开关。</string>
+    <string name="permission_guide_hint_accessibility_android11">当前系统低于 Android 11，无法通过无障碍截取屏幕画面用于答题模式。</string>
+    <string name="permission_guide_hint_shizuku_not_installed">未检测到 Shizuku 应用，请先安装并启动 Shizuku，再返回授权。</string>
+    <string name="permission_guide_hint_shizuku_not_running">请先打开 Shizuku 并通过无线调试或 Root 启动服务，然后返回刷新。</string>
+    <string name="permission_guide_hint_shizuku_permission_required">点击「去授权」，在弹出的 Shizuku 窗口中选择「始终允许」。</string>
+    <string name="permission_guide_hint_shizuku_permission_denied">此前已拒绝 Shizuku 授权，请打开 Shizuku →「已授权应用」开启 Floryx。</string>
+    <string name="permission_guide_hint_shizuku_connecting">正在尝试连接 Shizuku 服务，请稍候…</string>
+    <string name="permission_guide_hint_shizuku_unsupported">当前 Shizuku 版本过低，请更新 Shizuku 到受支持的版本。</string>
+    <string name="permission_guide_hint_root_required">点击「去授权」，并在超级用户管理器（如 Magisk / KernelSU）中允许 Floryx。</string>
+    <string name="permission_guide_hint_root_denied">Root 授权被拒绝或不可用，请在 Root 管理器中允许 Floryx，并确保已选择 Root 模式。</string>
+    <string name="permission_guide_hint_exact_alarm">点击「去开启」后，在「闹钟和提醒」设置中允许 Floryx 设置精确闹钟。</string>
+    <string name="permission_guide_hint_notifications">点击「去开启」允许通知；若未弹出弹窗，将跳转系统通知设置页开启「允许通知」。</string>
+    <string name="permission_guide_hint_background_android15">当前系统版本低于 Android 15，暂不支持独立后台执行屏。</string>
+
+    <string name="permission_guide_sync_floating_ball_note">授权完成后将同步开启「悬浮球」，以便通过长按悬浮球触发答题模式。</string>
+    <string name="permission_guide_launch_failed">无法直接打开对应系统设置页，请手动前往手机系统设置中开启权限。</string>
+
+    <string name="permission_guide_cancel">暂不开启</string>
+    <string name="permission_guide_got_it">我知道了</string>
+    <string name="permission_guide_primary_open">前往开启</string>
+    <string name="permission_guide_confirm_accessibility_only">直接开启（仅无障碍）</string>
+</resources>

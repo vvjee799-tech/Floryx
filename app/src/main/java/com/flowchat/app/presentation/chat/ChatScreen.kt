@@ -1,5 +1,6 @@
 package com.flowchat.app.presentation.chat
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -8,6 +9,7 @@ import android.net.Uri
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -69,6 +71,7 @@ import androidx.compose.material.icons.outlined.PersonOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Photo
 import com.flowchat.app.presentation.common.ScheduleIcon
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ModalBottomSheet
@@ -108,7 +111,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -172,6 +177,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -320,11 +326,15 @@ fun ChatScreen(
         // A notification refusal does not refuse the user's task.
         viewModel.send()
     }
-    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
+    var pickerOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    val attachmentPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val owner = pickerOwner
+        pickerOwner = null
+        val uris = selectedAttachmentUris(result.resultCode, result.data)
+        if (owner != null && uris.isNotEmpty()) {
             val appContext = context.applicationContext
-            viewModel.loadAttachment(
-                reader = { AttachmentFileReader.read(appContext, uri) },
+            viewModel.loadAttachments(
+                owner, uris.map { uri -> { AttachmentFileReader.read(appContext, uri) } },
                 errorText = { attachmentErrorMessage(appContext, it) }
             )
         }
@@ -656,7 +666,7 @@ fun ChatScreen(
                     MessageComposer(
                         awaitingFirstMessage = state.awaitingFirstMessage,
                         value = state.input,
-                        pendingAttachment = state.pendingAttachment,
+                        pendingAttachments = state.pendingAttachments,
                         isAttachmentLoading = state.isAttachmentLoading,
                         enabled = state.currentConversation != null,
                         isStreaming = state.isStreaming,
@@ -678,10 +688,16 @@ fun ChatScreen(
                         executionPermissionMode = state.appSettings.executionPermissionMode,
                         onExecutionPermissionModeChange = viewModel::setExecutionPermissionMode,
                         contextWindow = state.contextWindow,
-                        onPickAttachment = {
-                            attachmentPicker.launch(AttachmentDocumentParser.PickerMimeTypes)
+                        onPickAttachment = { source ->
+                            pickerOwner = state.currentConversation?.id
+                            try {
+                                attachmentPicker.launch(source.pickerIntent(context))
+                            } catch (_: ActivityNotFoundException) {
+                                pickerOwner = null
+                                viewModel.reportError(context.getString(R.string.attachment_picker_unavailable))
+                            }
                         },
-                        onClearAttachment = viewModel::clearAttachment,
+                        onRemoveAttachment = viewModel::removeAttachment,
                         usageRecords = usageRecords.takeIf { state.appSettings.usageTrackingEnabled },
                         balanceState = balanceState, onRefreshBalance = viewModel::refreshBalance,
                         onSelectModel = viewModel::updateConversationModel,
@@ -725,8 +741,10 @@ fun ChatScreen(
             onDismiss = viewModel::dismissUsageAccessPermissionRequest,
             onOpenSettings = {
                 viewModel.dismissUsageAccessPermissionRequest()
-                runCatching {
-                    context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                if (!com.flowchat.app.presentation.common.PermissionSettingsNavigator.openUsageAccessSettings(context)) {
+                    runCatching {
+                        context.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    }
                 }
             }
         )
@@ -1613,7 +1631,7 @@ internal fun MessageBubble(message: Message, assistantAvatarPath: String?, userA
     var showTextSelection by remember { mutableStateOf(false) }
     val displayContent = when {
         message.content.isNotBlank() -> message.content
-        message.attachmentName != null -> ""
+        message.attachments.isNotEmpty() -> ""
         message.role == MessageRole.Assistant -> stringResource(R.string.empty_response_message)
         else -> "..."
     }
@@ -1622,10 +1640,10 @@ internal fun MessageBubble(message: Message, assistantAvatarPath: String?, userA
     } else {
         buildString {
             if (displayContent.isNotBlank()) append(displayContent)
-            if (message.attachmentName != null) {
+            message.attachments.forEach { part ->
                 if (isNotEmpty()) append("\n\n")
-                append("[").append(message.attachmentName).append("]")
-                message.attachmentText?.takeIf { it.isNotBlank() }?.let { text ->
+                append("[").append(part.name).append("]")
+                part.text?.takeIf { it.isNotBlank() }?.let { text ->
                     append("\n").append(text)
                 }
             }
@@ -1674,13 +1692,19 @@ internal fun MessageBubble(message: Message, assistantAvatarPath: String?, userA
                         Column(Modifier.drawBehind {
                             if (isUser) drawLine(messageRule, Offset(0f, size.height), Offset(size.width, size.height), 1.dp.toPx())
                         }.padding(horizontal = if (isUser) 14.dp else 0.dp, vertical = if (isCompactHeight) 4.dp else 10.dp)) {
-                            message.attachmentName?.let { name ->
-                                if (message.attachmentImagePath != null) {
-                                    ImageAttachmentPreview(name, message.attachmentImagePath)
-                                } else AttachmentMessagePreview(name = name)
-                                if (displayContent.isNotBlank()) {
-                                    Spacer(Modifier.height(8.dp))
+                            if (message.attachments.isNotEmpty()) {
+                                if (message.attachments.size == 1) {
+                                    val part = message.attachments.first()
+                                    if (part.imagePath != null) ImageAttachmentPreview(part.name, part.imagePath)
+                                    else AttachmentMessagePreview(part.name)
+                                } else LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    itemsIndexed(message.attachments, key = { index, part -> "$index:${part.imagePath ?: part.name}" }) { _, part ->
+                                        if (part.imagePath != null) ImageAttachmentPreview(part.name, part.imagePath, thumbnail = true)
+                                        else Box(Modifier.widthIn(max = 180.dp)) { AttachmentMessagePreview(part.name) }
+                                    }
                                 }
+                                if (displayContent.isNotBlank()) Spacer(Modifier.height(8.dp))
                             }
                             if (isWaitingForAssistant) {
                                 StreamingJumpingDots()
@@ -1999,6 +2023,7 @@ private fun formatMessageTime(context: Context, timestampMillis: Long): String =
 private fun attachmentErrorMessage(context: Context, error: Throwable): String =
     when ((error as? AttachmentReadException)?.failure) {
         AttachmentReadFailure.UnsupportedType -> context.getString(R.string.attachment_unsupported)
+        AttachmentReadFailure.BatchTooLarge -> context.getString(R.string.attachment_batch_too_large)
         AttachmentReadFailure.TooLarge -> context.getString(R.string.attachment_too_large)
         AttachmentReadFailure.EmptyContent -> context.getString(R.string.attachment_empty)
         AttachmentReadFailure.InvalidImage -> context.getString(R.string.attachment_invalid_image)
@@ -2439,11 +2464,27 @@ internal fun ActivityGroupRow(
     }
 }
 
+internal enum class AttachmentSource {
+    Image, File;
+
+    fun pickerIntent(context: Context): Intent = when (this) {
+        File -> ActivityResultContracts.OpenMultipleDocuments().createIntent(context, AttachmentDocumentParser.PickerMimeTypes)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+        Image -> ActivityResultContracts.PickMultipleVisualMedia().createIntent(
+            context, PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+}
+
+// Both system pickers return a single data URI or ordered ClipData. A provider may populate both.
+internal fun selectedAttachmentUris(code: Int, data: Intent?): List<Uri> =
+    ActivityResultContracts.OpenMultipleDocuments().parseResult(code, data).distinct()
+
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun MessageComposer(
     value: String,
-    pendingAttachment: PendingAttachment?,
+    pendingAttachments: List<PendingAttachment>,
     isAttachmentLoading: Boolean,
     enabled: Boolean,
     isStreaming: Boolean,
@@ -2456,8 +2497,8 @@ internal fun MessageComposer(
     onThinkingEffortChange: (ThinkingEffort) -> Unit,
     executionPermissionMode: com.flowchat.app.domain.device.ExecutionPermissionMode = com.flowchat.app.domain.device.ExecutionPermissionMode.RequestReview,
     onExecutionPermissionModeChange: (com.flowchat.app.domain.device.ExecutionPermissionMode) -> Unit = {},
-    onPickAttachment: () -> Unit,
-    onClearAttachment: () -> Unit,
+    onPickAttachment: (AttachmentSource) -> Unit,
+    onRemoveAttachment: (PendingAttachment) -> Unit,
     onSelectModel: (ProviderConfig, String) -> Unit,
     usageRecords: List<com.flowchat.app.data.db.UsageRecord>? = null,
     balanceState: com.flowchat.app.data.usage.BalanceState = com.flowchat.app.data.usage.BalanceState(),
@@ -2482,7 +2523,7 @@ internal fun MessageComposer(
     }
     var composerFocused by remember { mutableStateOf(false) }
     var modelSheetOpen by remember { mutableStateOf(false) }
-    val hasInput = value.isNotBlank() || pendingAttachment != null
+    val hasInput = value.isNotBlank() || pendingAttachments.isNotEmpty()
     val sendDescription = stringResource(if (isStreaming) R.string.stop else R.string.send)
     val modelOptions = remember(providers, providerModelOptions, currentConversation?.providerId, currentConversation?.modelName) {
         configuredModelOptions(providers, providerModelOptions, currentConversation)
@@ -2530,7 +2571,7 @@ internal fun MessageComposer(
 
     fun submitMessage() {
         if (!enabled || isAttachmentLoading || isStreaming) return
-        if (value.isBlank() && pendingAttachment == null) return
+        if (value.isBlank() && pendingAttachments.isEmpty()) return
         onSend()
         onValueChange("")
         focusManager.clearFocus()
@@ -2547,31 +2588,8 @@ internal fun MessageComposer(
         if (isAttachmentLoading) {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp))
         }
-        if (pendingAttachment?.imagePath != null) {
-            ImageAttachmentPreview(pendingAttachment.name, pendingAttachment.imagePath, compact = true, onRemove = onClearAttachment)
-        } else if (pendingAttachment != null) {
-            Surface(
-                modifier = Modifier.widthIn(max = 280.dp).padding(vertical = 2.dp),
-                shape = RoundedCornerShape(8.dp),
-                color = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Row(Modifier.padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = pendingAttachment.name,
-                        modifier = Modifier.weight(1f, fill = false),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    FlowIconButton(onClick = onClearAttachment, modifier = Modifier.size(FlowLayout.TouchTarget)) {
-                        Icon(Icons.Default.Close, stringResource(R.string.remove_attachment), Modifier.size(18.dp))
-                    }
-                }
-            }
+        if (pendingAttachments.isNotEmpty()) key(currentConversation?.id) {
+            AttachmentStrip(pendingAttachments, onRemoveAttachment)
         }
     }
 
@@ -2637,17 +2655,15 @@ internal fun MessageComposer(
     }
 
     val attachmentButton: @Composable () -> Unit = {
-        FlowIconButton(onClick = onPickAttachment, enabled = enabled && !isStreaming && !isAttachmentLoading,
-            modifier = Modifier.size(44.dp)) {
-            Icon(Icons.Default.Add, stringResource(R.string.upload_file), Modifier.size(21.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        key(currentConversation?.id) {
+            AttachmentButton(enabled && !isStreaming && !isAttachmentLoading, onPickAttachment)
         }
     }
 
     val calendarCorrectionButton: @Composable () -> Unit = {
         if (isStreaming && enabled && onCorrectCalendarTime != null) {
             FlowIconButton(onClick = onCorrectCalendarTime,
-                enabled = value.isNotBlank() && pendingAttachment == null && !isAttachmentLoading,
+                enabled = value.isNotBlank() && pendingAttachments.isEmpty() && !isAttachmentLoading,
                 modifier = Modifier.size(44.dp)) {
                 Icon(Icons.Outlined.Edit, stringResource(R.string.correct_calendar_time), Modifier.size(20.dp))
             }
@@ -2958,6 +2974,70 @@ internal fun MessageComposer(
             onRefreshBalance = onRefreshBalance,
             onDismissRequest = { modelSheetOpen = false }
         )
+    }
+}
+
+@Composable
+internal fun AttachmentStrip(parts: List<PendingAttachment>, onRemove: (PendingAttachment) -> Unit) {
+    val list = rememberLazyListState()
+    var count by remember { mutableIntStateOf(parts.size) }
+    LaunchedEffect(parts.size) {
+        if (parts.size > count) list.scrollToItem(parts.lastIndex)
+        count = parts.size
+    }
+    LazyRow(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), state = list,
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        items(parts, key = { it.id }) { part ->
+            if (part.imagePath != null) {
+                ImageAttachmentPreview(part.name, part.imagePath, thumbnail = true, onRemove = { onRemove(part) })
+            } else {
+                Surface(
+                    modifier = Modifier.widthIn(max = 196.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(Modifier.padding(start = 12.dp).heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.AutoMirrored.Filled.InsertDriveFile, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(part.name, Modifier.weight(1f, fill = false), maxLines = 2,
+                            style = MaterialTheme.typography.labelLarge, overflow = TextOverflow.Ellipsis)
+                        FlowIconButton(onClick = { onRemove(part) }, modifier = Modifier.size(FlowLayout.TouchTarget)) {
+                            Icon(Icons.Default.Close, stringResource(R.string.remove_attachment), Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AttachmentButton(enabled: Boolean, onPickAttachment: (AttachmentSource) -> Unit) {
+    var expanded by remember(enabled) { mutableStateOf(false) }
+    Box {
+        FlowIconButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.size(44.dp)) {
+            Icon(Icons.Default.Add, stringResource(R.string.upload_file), Modifier.size(21.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.widthIn(min = 156.dp),
+            shape = RoundedCornerShape(18.dp),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+        ) {
+            FlowDropdownMenuItem(
+                text = { Text(stringResource(R.string.attachment_image)) },
+                leadingIcon = { Icon(Icons.Outlined.Photo, null, Modifier.size(22.dp)) },
+                onClick = { expanded = false; onPickAttachment(AttachmentSource.Image) }
+            )
+            FlowDropdownMenuItem(
+                text = { Text(stringResource(R.string.attachment_file)) },
+                leadingIcon = { Icon(Icons.Outlined.Folder, null, Modifier.size(22.dp)) },
+                onClick = { expanded = false; onPickAttachment(AttachmentSource.File) }
+            )
+        }
     }
 }
 

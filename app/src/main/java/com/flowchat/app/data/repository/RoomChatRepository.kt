@@ -8,6 +8,7 @@ import com.flowchat.app.data.attachment.ImageAttachmentStore
 import com.flowchat.app.data.workspace.WorkspaceManager
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageAttachment
 import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageBlocksCodec
 import com.flowchat.app.domain.model.MessageRole
@@ -156,7 +157,8 @@ class RoomChatRepository @Inject constructor(
         attachmentName: String?,
         attachmentText: String?,
         attachmentImagePath: String?,
-        attachmentMimeType: String?
+        attachmentMimeType: String?,
+        additionalAttachments: List<MessageAttachment>
     ): Message {
         val now = System.currentTimeMillis()
         val message = Message(
@@ -167,6 +169,7 @@ class RoomChatRepository @Inject constructor(
             attachmentText = attachmentText,
             attachmentImagePath = attachmentImagePath,
             attachmentMimeType = attachmentMimeType,
+            additionalAttachments = additionalAttachments,
             status = status,
             modelName = modelName,
             createdAt = now,
@@ -219,7 +222,7 @@ class RoomChatRepository @Inject constructor(
     override suspend fun deleteConversation(id: String) = deleteConversation(id, emptySet())
 
     override suspend fun deleteConversation(id: String, reviewedOutputs: Set<String>) {
-        val paths = messageDao.getMessages(id).mapNotNull { it.attachmentImagePath }
+        val paths = getMessages(id).flatMap { message -> message.attachments.mapNotNull { it.imagePath } }
         if (workspaceManager == null) conversationDao.delete(id)
         else workspaceManager.deleteConversation(id, getConversation(id)?.workspace, reviewedOutputs) { conversationDao.delete(id) }
         paths.forEach { imageAttachmentStore?.discard(it) }

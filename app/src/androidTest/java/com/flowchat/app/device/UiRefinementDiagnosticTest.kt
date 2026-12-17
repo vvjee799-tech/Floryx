@@ -63,7 +63,7 @@ class UiRefinementDiagnosticTest {
         val providerState = mutableStateOf(ProviderSettingsUiState(selected = provider, currentProvider = provider, providers = listOf(provider), hasApiKey = true))
         val settings = mutableStateOf(AppSettings(memoryEnabled = true, powerModeEnabled = true, powerConnectionMode = PowerConnectionMode.Root))
         var sends = 0
-        var fileRequests = 0
+        val requests = mutableListOf<AttachmentSource>()
         var stopRequests = 0
         val snapshot = CommandSnapshot("ui-command", "python3 -c 'print(42)'", CommandEnvironment.Linux, "/workspace",
             status = CommandStatus.Exited, output = "42\n任务已完成。", exitCode = 0, createdAt = 1_000, finishedAt = 22_000)
@@ -102,11 +102,11 @@ class UiRefinementDiagnosticTest {
                                         navigationIcon = { IconButton(onClick = {}) { Icon(Icons.Outlined.Menu, null) } },
                                         actions = { IconButton(onClick = {}) { Icon(Icons.Default.Add, null) } },
                                         colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)) },
-                                    bottomBar = { MessageComposer(draft.value, null, false, true, false, listOf(provider), conversation.value,
+                                    bottomBar = { MessageComposer(draft.value, emptyList(), false, true, false, listOf(provider), conversation.value,
                                         { draft.value = it }, { sends++ }, { stopRequests++ },
                                         { conversation.value = conversation.value.copy(enableThinking = it) },
                                         { conversation.value = conversation.value.copy(thinkingEffort = it) },
-                                        onPickAttachment = { fileRequests++ }, onClearAttachment = {}, onSelectModel = { _, _ -> }) },
+                                        onPickAttachment = { requests += it }, onRemoveAttachment = {}, onSelectModel = { _, _ -> }) },
                                     containerColor = MaterialTheme.colorScheme.background
                                 ) { padding ->
                                     Box(Modifier.fillMaxSize().padding(padding).wrapContentWidth().widthIn(max = 720.dp).padding(horizontal = com.flowchat.app.presentation.common.FlowLayout.Gutter)) {
@@ -178,7 +178,11 @@ class UiRefinementDiagnosticTest {
                 compose.onNodeWithText(context.getString(R.string.thinking_effort_high)).performClick()
                 check(conversation.value.thinkingEffort == ThinkingEffort.High)
                 compose.onNodeWithContentDescription(context.getString(R.string.upload_file)).performClick()
-                check(fileRequests == 1)
+                check(requests.isEmpty())
+                compose.onNodeWithText(context.getString(R.string.attachment_image)).performClick()
+                compose.onNodeWithContentDescription(context.getString(R.string.upload_file)).performClick()
+                compose.onNodeWithText(context.getString(R.string.attachment_file)).performClick()
+                check(requests == listOf(AttachmentSource.Image, AttachmentSource.File))
                 compose.onNode(hasSetTextAction()).performTextInput("准备好后再发送")
                 if (args.getString("requireIme") == "true") {
                     compose.onNode(hasSetTextAction()).performClick()
@@ -226,7 +230,7 @@ class UiRefinementDiagnosticTest {
                 capture("android-unavailable")
             }
             File(File(context.getExternalFilesDir(null), "ui-refinement"), "$prefix-result.txt")
-                .writeText("PASS: $prefix; isolated UI fixtures; no model API or system commands; sends=$sends fileRequests=$fileRequests stopRequests=$stopRequests")
+                .writeText("PASS: $prefix; isolated UI fixtures; no model API or system commands; sends=$sends attachments=$requests stopRequests=$stopRequests")
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
         }

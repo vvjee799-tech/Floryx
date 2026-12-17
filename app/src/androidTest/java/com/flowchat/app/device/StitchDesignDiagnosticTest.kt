@@ -150,7 +150,7 @@ class StitchDesignDiagnosticTest {
         val theme = mutableStateOf(AppAppearance.Light)
         val input = mutableStateOf("")
         val imeVisible = mutableStateOf(false)
-        val contextUsage = ContextWindowUsage(usedTokens = 100_000, totalTokens = 884_464,
+        val contextUsage = ContextWindowUsage(usedTokens = 100_000, totalTokens = 1_000_000,
             modelWindowTokens = 1_000_000, outputReserveTokens = 65_536)
         var sent = ""
         var selected = ""
@@ -163,8 +163,8 @@ class StitchDesignDiagnosticTest {
                         MessageBubble(Message(conversationId = conversation.id, role = MessageRole.Assistant,
                             content = "1. 明确目标\n2. 制定计划\n3. 持续执行", status = MessageStatus.Complete), null, null, false, null)
                     }
-                    MessageComposer(input.value, null, false, true, false, listOf(provider), conversation,
-                        { input.value = it }, { sent = input.value }, {}, {}, {}, onPickAttachment = {}, onClearAttachment = {},
+                    MessageComposer(input.value, emptyList(), false, true, false, listOf(provider), conversation,
+                        { input.value = it }, { sent = input.value }, {}, {}, {}, onPickAttachment = {}, onRemoveAttachment = {},
                         onSelectModel = { _, model -> selected = model },
                         contextWindow = contextUsage, imeVisibleOverride = imeVisible.value)
                 }
@@ -185,8 +185,8 @@ class StitchDesignDiagnosticTest {
 
             compose.onNodeWithTag("context_window_indicator").performClick()
             compose.onNodeWithTag("context_window_popup").assertIsDisplayed()
-            compose.onNodeWithText("11%", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("100k / 884.5k", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("10%", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("~100K / 1M", substring = true).assertIsDisplayed()
             assertTrue(compose.onAllNodesWithText("输出预留", substring = true).fetchSemanticsNodes().isEmpty())
             assertTrue(compose.onAllNodesWithText("模型上下文", substring = true).fetchSemanticsNodes().isEmpty())
             val contextShot = instrumentation.uiAutomation.takeScreenshot()

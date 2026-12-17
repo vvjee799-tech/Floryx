@@ -77,6 +77,11 @@ if ($metadataText -notmatch "package: name='com\.floryx\.app'" -or
     throw 'APK identity, version, label, or non-debuggable release flags are incorrect.'
 }
 
+$dexLimitScript = Join-Path $projectRoot 'tools\check_dex_method_limits.py'
+$releaseMapping = Join-Path $projectRoot 'app\build\outputs\mapping\release\mapping.txt'
+& python $dexLimitScript $artifact --mapping $releaseMapping
+if ($LASTEXITCODE -ne 0) { throw 'Release APK DEX method size check failed.' }
+
 $digest = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
 
 & $gradle :native-voice-bridge:testDebugUnitTest :native-voice-bridge:lintRelease :native-voice-bridge:assembleRelease -PnativeVoiceBridge=true --max-workers=1 --no-parallel --console=plain 2>&1 |
@@ -107,6 +112,10 @@ if ($bridgeMetadataText -notmatch "package: name='com\.floryx\.nativevoicebridge
     $bridgeMetadataText -match 'application-debuggable') {
     throw 'Voice bridge APK identity, version, or non-debuggable release flags are incorrect.'
 }
+
+$bridgeMapping = Join-Path $projectRoot 'native-voice-bridge\build\outputs\mapping\release\mapping.txt'
+& python $dexLimitScript $bridgeArtifact --mapping $bridgeMapping
+if ($LASTEXITCODE -ne 0) { throw 'Voice bridge APK DEX method size check failed.' }
 
 $bridgeDigest = (Get-FileHash -LiteralPath $bridgeArtifact -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText((Join-Path $outputRoot 'SHA256SUMS.txt'), "$digest  $artifactName`n$bridgeDigest  $bridgeArtifactName`n", [Text.UTF8Encoding]::new($false))

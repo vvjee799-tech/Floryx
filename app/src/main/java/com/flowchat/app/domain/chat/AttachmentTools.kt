@@ -32,6 +32,11 @@ object AttachmentTools {
                             put("type", "string")
                             put("description", "The local message_id of the attachment. Omit for the latest readable text attachment.")
                         }
+                        putJsonObject("attachment_index") {
+                            put("type", "integer")
+                            put("minimum", 0)
+                            put("description", "Zero-based attachment_index from the file preview. Omit for the first readable file.")
+                        }
                         putJsonObject("offset") {
                             put("type", "integer")
                             put("minimum", 0)
@@ -73,11 +78,14 @@ object AttachmentTools {
         } else {
             messages.lastOrNull {
                 it.conversationId == conversationId && it.role == MessageRole.User &&
-                    it.attachmentImagePath == null && !it.attachmentText.isNullOrBlank()
+                    it.attachments.any { part -> part.readable }
             }
         } ?: return error("not_found_in_this_conversation")
-        val text = message.attachmentText?.takeIf { it.isNotBlank() && message.attachmentImagePath == null }
+        val index = integerArgument(args, "attachment_index", message.attachments.indexOfFirst { it.readable })
+            ?: return error("invalid_attachment_index")
+        val part = message.attachments.getOrNull(index)?.takeIf { it.readable }
             ?: return error("attachment_not_readable")
+        val text = requireNotNull(part.text)
         if (offset >= text.length || (offset > 0 && text[offset].isLowSurrogate())) {
             return error("invalid_offset")
         }
@@ -87,7 +95,8 @@ object AttachmentTools {
         if (end == offset) return error("invalid_limit")
         return buildJsonObject {
             put("message_id", message.id)
-            put("name", message.attachmentName.orEmpty().take(MaxNameCharacters))
+            if (message.attachments.size > 1) put("attachment_index", index)
+            put("name", part.name.take(MaxNameCharacters))
             put("offset", offset)
             put("text", text.substring(offset, end))
             put("total", text.length)
@@ -105,7 +114,7 @@ object AttachmentTools {
 
     private fun error(code: String): String = buildJsonObject { put("error", code) }.toString()
 
-    private val AllowedArguments = setOf("message_id", "offset", "limit")
+    private val AllowedArguments = setOf("message_id", "attachment_index", "offset", "limit")
     private const val MaxNameCharacters = 256
     private const val TruncationMarker = "\n\n<content-truncated />"
 }

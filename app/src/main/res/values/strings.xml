@@ -7,10 +7,13 @@
     <string name="task_notification_active">%1$d task(s) running · tap to open</string>
     <string name="context_window_title">Context window</string>
     <string name="context_window_percent">Context %1$d%%</string>
+    <string name="context_window_used">Context used %1$d%%</string>
+    <string name="context_system">System prompt</string>
+    <string name="context_tools">Tool definitions</string>
+    <string name="context_messages">Messages</string>
+    <string name="attachment_batch_too_large">Attachments are too large together. Send in batches. Files already added are kept.</string>
     <string name="context_window_tokens">%1$s / %2$s</string>
     <string name="context_window_budget_hint">Based on the local conversation budget</string>
-    <string name="context_window_model">Model context %1$s tokens</string>
-    <string name="context_window_output_reserve">Output reserve %1$s tokens</string>
     <string name="context_window_reserve_hint">Space reserved for output and estimation error</string>
     <string name="context_window_unknown">No context data</string>
     <string name="context_window_compacting">Compacting context…</string>
@@ -183,6 +186,9 @@
     <string name="thinking_expand">Expand</string>
     <string name="thinking_collapse">Collapse</string>
     <string name="upload_file">Add image or file</string>
+    <string name="attachment_image">Image</string>
+    <string name="attachment_file">File</string>
+    <string name="attachment_picker_unavailable">No app is available to open this picker.</string>
     <string name="preview_image">Preview image: %1$s</string>
     <string name="close_image_preview">Close image preview</string>
     <string name="image_model_hint">Requires a model that supports images</string>

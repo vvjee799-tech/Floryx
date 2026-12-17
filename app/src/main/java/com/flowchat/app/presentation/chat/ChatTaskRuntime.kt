@@ -354,7 +354,7 @@ class ChatTaskRuntime @Inject constructor(
         val value = draftMap[state.currentConversation?.id] ?: ConversationDraft()
         state.copy(
             input = value.input,
-            pendingAttachment = value.attachment,
+            pendingAttachments = value.attachments,
             isAttachmentLoading = value.loading,
             runningConversationIds = running,
             isStreaming = state.currentConversation?.id in running,
@@ -521,20 +521,21 @@ class ChatTaskRuntime @Inject constructor(
         val attachment = state.pendingAttachment
         val messages = if (state.input.isNotBlank() || attachment != null) restored.messages + Message(
             id = "context-draft-${conversation.id}", conversationId = conversation.id, role = MessageRole.User,
-            content = state.input.trim(), attachmentName = attachment?.name, attachmentText = attachment?.text,
-            attachmentImagePath = attachment?.imagePath, attachmentMimeType = attachment?.mimeType
+            content = state.input.trim(), attachmentName = attachment?.name, attachmentText = attachment?.text?.takeIf { it.isNotEmpty() },
+            attachmentImagePath = attachment?.imagePath, attachmentMimeType = attachment?.mimeType,
+            additionalAttachments = state.pendingAttachments.drop(1).map { it.stored() }
         ) else restored.messages
         val profile = promptProfileRepository.getActiveProfile()
         val memory = if (state.appSettings.memoryEnabled)
             MemoryContextFormatter.format(state.memories.take(profile.memory.topN)) else emptyList()
-        val images = messages.mapNotNull { message -> message.attachmentImagePath?.let {
-            it to ChatImage(message.attachmentMimeType ?: "image/png", "")
-        } }.toMap()
+        val images = imageAttachmentStore?.loadRecent(messages, includePixels = false) ?: messages.flatMap { it.attachments }.mapNotNull { part ->
+            part.imagePath?.let { it to ChatImage(part.mimeType ?: "image/png", "") }
+        }.toMap()
         val request = attachTaskTools(ChatRequestFactory.create(conversation, messages, null,
             profile.thinkingFormat, memory, images, restored.checkpoint,
             includeBehaviorPolicy = state.appSettings.behaviorPolicyEnabled), state.appSettings, conversation.workspace, provider,
             state.taskEffectsRetained,
-            includeAttachmentReader = messages.any { it.attachmentImagePath == null && !it.attachmentText.isNullOrBlank() },
+            includeAttachmentReader = messages.any { it.attachments.any { part -> part.readable } },
             includeTaskHistory = restored.checkpoint != null)
         return ContextWindowSnapshot(conversation.id, provider.id, conversation.modelName,
             taskContextManager.contextWindow(request, provider), settings = ContextWindowSettings(provider, request, state.appSettings.behaviorPolicyEnabled))
@@ -1098,53 +1099,107 @@ class ChatTaskRuntime @Inject constructor(
     }
 
     fun attachTextFile(name: String, text: String) {
-        replaceAttachment(PendingAttachment(name = name, text = text))
+        val owner = selectedConversationId() ?: return
+        appendAttachment(PendingAttachment(name, text), owner)
     }
 
     fun loadAttachment(reader: () -> ExtractedAttachment, errorText: (Throwable) -> String) {
-        val owner = selectedConversationId() ?: return
-        if (draft(owner).loading) return
-        updateDraft(owner) { it.copy(loading = true) }
+        loadAttachments(selectedConversationId() ?: return, listOf(reader), errorText)
+    }
+
+    fun loadAttachments(owner: String, readers: List<() -> ExtractedAttachment>, errorText: (Throwable) -> String) {
+        if (readers.isEmpty() || draft(owner).loading || owner in deletingConversations) return
+        updateDraft(owner) { it.copy(loading = true, error = null) }
         scope.launch {
-            var result: ExtractedAttachment? = null
-            var accepted = false
+            val failures = mutableListOf<String>()
             try {
-                withContext(Dispatchers.IO) { result = reader() }
-                ensureActive()
-                val attachment = requireNotNull(result)
                 if (chatRepository.getConversation(owner) == null) return@launch
-                replaceAttachment(PendingAttachment(attachment.name, attachment.text, attachment.imagePath, attachment.mimeType), owner)
-                accepted = true
+                for (reader in readers) {
+                    if (owner !in drafts.value || owner in deletingConversations) break
+                    var result: ExtractedAttachment? = null
+                    var accepted = false
+                    try {
+                        val pending = withContext(Dispatchers.IO) {
+                            val item = reader()
+                            result = item
+                            val bytes = item.imagePath?.let { imageAttachmentStore?.imageBytes(it) } ?: 0L
+                            PendingAttachment(item.name, item.text, item.imagePath, item.mimeType, imageBytes = bytes)
+                        }
+                        ensureActive()
+                        while (true) {
+                            if (chatRepository.getConversation(owner) == null ||
+                                owner !in drafts.value || owner in deletingConversations) break
+                            val snapshot = draft(owner).attachments
+                            withContext(Dispatchers.IO) { validateAttachmentBatch(snapshot, pending) }
+                            ensureActive()
+                            if (chatRepository.getConversation(owner) == null ||
+                                owner !in drafts.value || owner in deletingConversations) break
+                            if (draft(owner).attachments == snapshot) {
+                                appendAttachment(pending, owner)
+                                accepted = true
+                                break
+                            }
+                        }
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        failures += errorText(error)
+                    } finally {
+                        if (!accepted) result?.imagePath?.let { path ->
+                            withContext(NonCancellable) { imageAttachmentStore?.discard(path) }
+                        }
+                    }
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                setError(errorText(error), owner)
+                failures += errorText(error)
             } finally {
-                if (!accepted) result?.imagePath?.let { path ->
-                    withContext(NonCancellable) { imageAttachmentStore?.discard(path) }
+                if (owner in drafts.value) updateDraft(owner) { current ->
+                    current.copy(loading = false, error = failures.distinct().joinToString("\n").ifEmpty { current.error })
                 }
-                if (owner in drafts.value) updateDraft(owner) { it.copy(loading = false) }
             }
         }
     }
 
-    private fun replaceAttachment(attachment: PendingAttachment?, owner: String? = selectedConversationId()) {
-        if (owner == null) return
-        val previous = draft(owner).attachment
-        updateDraft(owner) { it.copy(attachment = attachment) }
-        previous?.imagePath?.takeIf { it != attachment?.imagePath }?.let { path ->
-            scope.launch { imageAttachmentStore?.discard(path) }
+    // Leave room for message content in Android's database cursor and for image encoding.
+    private fun validateAttachmentBatch(existing: List<PendingAttachment>, next: PendingAttachment) {
+        if (existing.sumOf { it.imageBytes } + next.imageBytes > ImageAttachmentStore.MaxBatchBytes ||
+            (existing.isNotEmpty() && Json.encodeToString((existing + next).map { it.stored() })
+                .toByteArray(Charsets.UTF_8).size > 1024 * 1024)) {
+            throw com.flowchat.app.data.attachment.AttachmentReadException(
+                com.flowchat.app.data.attachment.AttachmentReadFailure.BatchTooLarge)
         }
     }
 
+    private fun appendAttachment(attachment: PendingAttachment, owner: String) {
+        updateDraft(owner) { it.copy(attachments = it.attachments + attachment) }
+    }
+
+    fun removeAttachment(attachment: PendingAttachment) {
+        val owner = selectedConversationId() ?: return
+        val items = draft(owner).attachments
+        val index = items.indexOfFirst { it.id == attachment.id }
+        if (index < 0) return
+        updateDraft(owner) { it.copy(attachments = items.filterIndexed { i, _ -> i != index }) }
+        attachment.imagePath?.let { path -> scope.launch { imageAttachmentStore?.discard(path) } }
+    }
+
     fun clearAttachment() {
-        replaceAttachment(null)
+        val owner = selectedConversationId() ?: return
+        val items = draft(owner).attachments
+        if (items.isEmpty()) return
+        updateDraft(owner) { it.copy(attachments = emptyList()) }
+        val paths = items.mapNotNull { it.imagePath }
+        if (paths.isNotEmpty()) {
+            scope.launch { paths.forEach { imageAttachmentStore?.discard(it) } }
+        }
     }
 
     internal fun close() {
         cleared = true
         scope.cancel()
-        drafts.value.values.mapNotNull { it.attachment?.imagePath }.forEach { imageAttachmentStore?.discardNow(it) }
+        drafts.value.values.flatMap { it.attachments }.mapNotNull { it.imagePath }.forEach { imageAttachmentStore?.discardNow(it) }
     }
 
     fun reportError(message: String) {
@@ -1218,7 +1273,7 @@ class ChatTaskRuntime @Inject constructor(
             liveContextWindows.update { it - id }
             pausedDeviceTasks.update { it - id }
             usageAccessPermissionRequests.update { it - id }
-            drafts.value[id]?.attachment?.imagePath?.let { imageAttachmentStore?.discardNow(it) }
+            drafts.value[id]?.attachments?.mapNotNull { it.imagePath }?.forEach { imageAttachmentStore?.discardNow(it) }
             drafts.update { it - id }
             messageWindowSizes.update { it - id }
             liveReplies.update { it - id }
@@ -1388,7 +1443,7 @@ class ChatTaskRuntime @Inject constructor(
         val turn = turns[owner]?.takeIf { it.commandRunId == runId && it.canCorrectCalendarTime() } ?: return
         val response = turn.calendarResponse?.takeIf { it.isActive } ?: return
         val draft = draft(owner)
-        if (draft.input.isBlank() || draft.attachment != null || draft.loading) return
+        if (draft.input.isBlank() || draft.attachments.isNotEmpty() || draft.loading) return
         turn.pendingCalendarCorrection = draft.input
         updateTaskPhase(turn, DeviceTaskPhase.Planning)
         response.cancel()
@@ -1411,10 +1466,10 @@ class ChatTaskRuntime @Inject constructor(
         val owner = conversation.id
         if (owner in runningConversations.value || owner in deletingConversations || owner in endingConversations ||
             owner in reviewingConversations || draft(owner).loading) return SharedTextStageResult.Busy
-        if (draft(owner).attachment != null) return SharedTextStageResult.AttachmentExists
+        if (draft(owner).attachments.isNotEmpty()) return SharedTextStageResult.AttachmentExists
         stagedShareIds.add(payload.id)
         if (stagedShareIds.size > 128) stagedShareIds.remove(stagedShareIds.first())
-        replaceAttachment(PendingAttachment(name = "Shared text", text = payload.asReference(),
+        appendAttachment(PendingAttachment(name = "Shared text", text = payload.asReference(),
             mimeType = "text/plain", sharedTextDestination = destination), owner)
         selectConversation(owner)
         return SharedTextStageResult.Added
@@ -1732,6 +1787,65 @@ class ChatTaskRuntime @Inject constructor(
         val titleHint: String? = null, val onCompletedAnswer: ((String) -> Unit)? = null,
         val origin: AssistantInputOrigin = AssistantInputOrigin.External)
 
+    private class SendTurnContext(
+        val selectedConversationId: String,
+        val draft: ConversationDraft,
+        val resume: PausedDeviceTask?,
+        val activeContinuation: ContinuationDirective?,
+        val isContinuation: Boolean,
+        val manuallyTyped: Boolean,
+        val standaloneRequest: Boolean,
+        val rawText: String,
+        val text: String,
+        val attachments: List<PendingAttachment>,
+        val attachment: PendingAttachment?,
+        val sharedTextSummary: Boolean,
+        val requestedAt: java.time.LocalDateTime,
+        val sentSettings: AppSettings,
+        val target: DeviceExecutionTarget,
+        val turn: ConversationTurn,
+        val externalInput: AssistantInput?,
+        val grantFreshBudget: Boolean,
+        val previousTurnPersistence: Job?,
+        var userStored: Boolean = false,
+        var completedAnswer: String? = null,
+        var existingMessages: List<Message> = emptyList(),
+        var taskInstruction: String = "",
+        var chinese: Boolean = false
+    )
+
+    private class ActiveTurnSession(
+        val ctx: SendTurnContext,
+        val conversation: Conversation,
+        val freshConversation: Conversation,
+        val provider: ProviderConfig,
+        val apiKey: String?,
+        val submitted: Clarification?,
+        val revision: Boolean,
+        val history: List<Message>,
+        val scheduling: ChatScheduleSession?,
+        val activeProfile: PromptProfileConfig,
+        val settings: AppSettings,
+        val recoveryEvidence: List<String>,
+        val relevantMemories: List<String>,
+        val taskImages: Map<String, ChatImage?>,
+        val exactLaunchTarget: String?,
+        val user: Message?,
+        val showContextPreparation: suspend () -> Unit,
+        var assistant: Message,
+        var appliedCheckpointBoundary: String? = null,
+        var searchRejected: Boolean = false,
+        var content: String = "",
+        var reasoningContent: String = "",
+        var toolResultCount: Int = 0,
+        var closingReason: String? = null,
+        var textOnlyInput: Boolean = false,
+        var toolRounds: Int = 0,
+        var toolRoundLimit: Int = MaxToolCallRounds
+    ) {
+        lateinit var request: ChatRequest
+    }
+
     private fun sendMessage(resume: PausedDeviceTask? = null, continuation: ContinuationDirective? = null, ownerOverride: String? = null,
                             externalInput: AssistantInput? = null, grantFreshBudget: Boolean = false): Boolean {
         val selectedConversationId = ownerOverride ?: selectedConversationId() ?: return false
@@ -1756,7 +1870,8 @@ class ChatTaskRuntime @Inject constructor(
         val standaloneRequest = externalInput?.screenQuestion == true || externalInput?.sharedTextSummary == true
         val rawText = if (isContinuation) "" else (externalInput?.text ?: draft.input)
         val text = rawText.trim()
-        val attachment = externalInput?.attachment ?: if (externalInput == null && !isContinuation) draft.attachment else null
+        val attachments = if (externalInput == null && !isContinuation) draft.attachments else listOfNotNull(externalInput?.attachment)
+        val attachment = attachments.firstOrNull()
         val sharedTextSummary = externalInput?.sharedTextSummary == true
         if ((!isContinuation && text.isBlank() && attachment == null) || selectedConversationId in runningConversations.value ||
             selectedConversationId in endingConversations || selectedConversationId in reviewingConversations || selectedConversationId in deletingConversations ||
@@ -1768,6 +1883,7 @@ class ChatTaskRuntime @Inject constructor(
         }
         val requestedAt = java.time.LocalDateTime.now()
         val sentSettings = appSettingsStore.state.value
+        deviceAssistantGateway.refreshAccessibilityConnection()
         deviceAssistantGateway.refreshSafetyState()
         val target = DeviceExecutionTarget(sentSettings.installId, selectedConversationId, sentSettings.powerModeEnabled && !sharedTextSummary,
             sentSettings.powerConnectionMode, sentSettings.backgroundExecutionEnabled && !sharedTextSummary, sentSettings.deviceConfigurationVersion,
@@ -1795,833 +1911,48 @@ class ChatTaskRuntime @Inject constructor(
         pausedDeviceTasks.update { it - selectedConversationId }
         val previousTurnPersistence = stoppedTurnPersistence[selectedConversationId]
         if (externalInput == null && !isContinuation) {
-            updateDraft(selectedConversationId) { it.copy(input = "", attachment = null, pendingClearedInputEcho = rawText) }
+            updateDraft(selectedConversationId) { it.copy(input = "", attachments = emptyList(), pendingClearedInputEcho = rawText) }
         }
         if (turn.isScreenQuestion) floatingAssistantBridge.beginAnswerBanner(turn.commandRunId, selectedConversationId)
+        val ctx = SendTurnContext(
+            selectedConversationId = selectedConversationId,
+            draft = draft,
+            resume = resume,
+            activeContinuation = activeContinuation,
+            isContinuation = isContinuation,
+            manuallyTyped = manuallyTyped,
+            standaloneRequest = standaloneRequest,
+            rawText = rawText,
+            text = text,
+            attachments = attachments,
+            attachment = attachment,
+            sharedTextSummary = sharedTextSummary,
+            requestedAt = requestedAt,
+            sentSettings = sentSettings,
+            target = target,
+            turn = turn,
+            externalInput = externalInput,
+            grantFreshBudget = grantFreshBudget,
+            previousTurnPersistence = previousTurnPersistence
+        )
         turn.job = scope.launch(turn + target + TaskModelRequestBudget { request, provider ->
-            attachment?.sharedTextDestination?.let { expected ->
+            attachments.firstNotNullOfOrNull { it.sharedTextDestination }?.let { expected ->
                 check(request.model == expected.modelName && provider == expected.provider) {
                     "Shared text destination changed. Remove the attachment and share again."
                 }
             }
             reserveModelBudget(turn, request, provider)
         }) {
-            var userStored = false
-            var completedAnswer: String? = null
-            val existingMessages = run {
-                recoveryReady.await()
-                if (previousTurnPersistence?.isCompleted == false) {
-                    updateTaskPhase(turn, DeviceTaskPhase.WaitingForCleanup)
-                    previousTurnPersistence.join()
-                    updateTaskPhase(turn, DeviceTaskPhase.Planning)
-                }
-                chatRepository.getMessages(selectedConversationId)
-            }
-            val originalUserText = resume?.instruction ?: TaskRecovery.latestUserInstruction(existingMessages)
-            val taskInstruction = if (isContinuation) originalUserText.orEmpty().ifBlank { activeContinuation.wireUserTrigger }
-                else text.ifBlank { externalInput?.titleHint ?: attachment?.name.orEmpty() }
-            turn.activeTaskInstruction = taskInstruction
-            val languageSource = text.ifBlank { originalUserText.orEmpty() }.ifBlank { attachment?.text.orEmpty() }
-            val chinese = if (languageSource.isNotBlank()) languageSource.any { it in '\u3400'..'\u9fff' }
-                else java.util.Locale.getDefault().language.equals("zh", ignoreCase = true)
-            turn.isChinese = chinese
+            prepareTurnPreflight(ctx)
             try {
-            val conversation = chatRepository.getConversation(selectedConversationId)
-                ?: uiState.value.currentConversation?.takeIf { it.id == selectedConversationId }
-            if (conversation == null) {
-                setError("Conversation not found.", selectedConversationId)
-                return@launch
-            }
-            turn.activeWorkspace = conversation.workspace.takeUnless { sharedTextSummary }
-            if (!isContinuation && attachment == null && !standaloneRequest) {
-                turn.workspaceCompatibility = conversation.workspace?.let(::WorkspaceCompatibilityInspection)
-            }
-            val provider = providerRepository.getProvider(conversation.providerId)
-            if (provider == null) {
-                setError("Provider not found.", selectedConversationId)
-                return@launch
-            }
-            if (!provider.isEnabled) {
-                setError("Provider is disabled.", selectedConversationId)
-                return@launch
-            }
-            turn.activeTaskProvider = provider
-            if (ProviderConfigValidator.validate(provider).isNotEmpty()) {
-                setError("Provider configuration is invalid.", selectedConversationId)
-                return@launch
-            }
-            externalInput?.destination?.let { expected ->
-                if (!expected.matches(conversation, provider)) {
-                    setError("Assistant configuration changed. Choose the intended configuration and send again.", selectedConversationId)
-                    return@launch
-                }
-            }
-            attachment?.sharedTextDestination?.let { expected ->
-                if (conversation.id != expected.conversationId || conversation.providerId != expected.provider.id ||
-                    conversation.modelName != expected.modelName || provider != expected.provider || !provider.isEnabled) {
-                    setError("Shared text destination changed. Remove the attachment and share again.", selectedConversationId)
-                    return@launch
-                }
-            }
-            // Capture old evidence before the new User/run can hide it from latest-turn queries.
-            val latestRun = latestTaskRun(conversation.id)
-            val submitted = activeContinuation?.input
-            val revision = activeContinuation?.revision == true
-            val savedInput = if (revision) latestRun?.metadata?.answeredInput else latestRun?.metadata?.pendingInput
-            if (submitted != null) {
-                if (!submitted.matches(savedInput) || submitted.runId != latestRun?.id || latestRun.metadata.endedByUser ||
-                    (revision && (latestRun.metadata.stopReason != "Completed" || submitted.answers == savedInput?.answers))) return@launch
-                check(submitted.destination == inputDestination(provider, conversation.modelName)) {
-                    if (chinese) "模型配置已变更，请恢复原配置后再提交。" else "Restore the original model configuration before submitting."
-                }
-            } else if (savedInput != null) {
-                setError(if (chinese) "请先回答问题或停止任务。" else "Answer or stop the pending task first.", selectedConversationId)
-                return@launch
-            }
-            val previousRun = if (standaloneRequest) null else latestRun
-            val repeatRequested = !isContinuation && attachment == null && TaskRecoveryGate.explicitlyRepeat(text)
-            val previousMetadata = previousRun?.metadata?.takeUnless { it.endedByUser || repeatRequested }
-            val calendarRetry = isContinuation ||
-                text.trimEnd('。', '！', '.', '!').lowercase() in SavedCalendarEditRetry
-            val unresolvedCalendarEdit = previousMetadata?.effects.orEmpty().lastOrNull {
-                it.tool == CalendarTimeEdit.ToolName && it.dispatchState != TaskEffectDispatchState.NotDispatched &&
-                    !TaskEffectRegistry.proofMatches(it, it.proof)
-            }
-            val savedCalendarEdit = submitted == null && attachment == null && !standaloneRequest &&
-                (calendarRetry && (previousMetadata?.stopReason == SavedCalendarEditUnavailable || unresolvedCalendarEdit != null) ||
-                    CalendarEventSave.referencesSavedTimeCorrection(taskInstruction, previousRun?.metadata?.effects.orEmpty()))
-            val previousCompleted = previousMetadata?.stopReason == "Completed" || previousRun?.state == "Completed"
-            val recoveringHistory = !repeatRequested && previousRun?.metadata?.endedByUser != true &&
-                (isContinuation || TaskRecovery.isRecoveredInterruption(existingMessages))
-            val previousEffects = previousMetadata?.effects.orEmpty()
-            val effectsByStep = previousEffects.associateBy { it.stepId }
-            val (registeredPending, genericPending) = TaskRecoveryGate.merge(
-                previousMetadata?.pendingEffects.orEmpty(),
-                if (recoveringHistory) TaskRecoveryGate.legacyConcerns(existingMessages) else emptyList()
-            ).partition { it.stepId in effectsByStep }
-            // Registered actions require a valid source receipt, even if older UI evidence says the action returned.
-            val pending = TaskRecoveryGate.merge(registeredPending, TaskRecoveryGate.reconcileResults(genericPending, existingMessages))
-                .filterNot { concern ->
-                    previousMetadata?.acknowledgedEffects.orEmpty().any { it.stepId == concern.stepId } ||
-                        effectsByStep[concern.stepId]?.let { effect ->
-                            effect.dispatchState in setOf(TaskEffectDispatchState.IntentSaved, TaskEffectDispatchState.NotDispatched) ||
-                                effectRegistry.accept(effect, effect.proof, previousEffects) != null
-                        } == true
-                }
-            val retainedRecovery = pending.isNotEmpty() || previousMetadata?.acknowledgedEffects?.isNotEmpty() == true ||
-                previousMetadata?.effects?.isNotEmpty() == true || previousMetadata?.completedEffects?.isNotEmpty() == true
-            val continuing = !standaloneRequest && (submitted != null || retainedRecovery || isContinuation && (
-                recoveringHistory ||
-                previousMetadata?.budget?.stoppedReason != null && !previousCompleted || previousMetadata?.stopReason?.startsWith("budget_") == true ||
-                previousMetadata?.budget != null && (previousRun?.state in setOf("Interrupted", "Paused", "Stopped", "Failed") ||
-                    previousMetadata.stopReason in setOf("Interrupted", "Paused", "Stopped", "Failed"))))
-            val fullAccess = sentSettings.executionPermissionMode == com.flowchat.app.domain.device.ExecutionPermissionMode.FullAccess
-            val hasCustomBudget = budgetLimits != null && budgetLimits != TaskExecutionBudgetLimits()
-            val resetBudget = (grantFreshBudget && isContinuation || !isContinuation && previousMetadata?.budget?.isExhausted == true) && pending.isEmpty()
-            val unfinishedBudget = previousMetadata?.budget?.takeIf { continuing && !previousCompleted }
-            turn.recoveryBudgetOnly = !(fullAccess && !hasCustomBudget) && isContinuation && pending.isNotEmpty() && unfinishedBudget?.isExhausted == true
-            turn.metadata = TaskRunMetadata(
-                answeredInput = submitted?.copy(runId = turn.commandRunId) ?: previousMetadata?.answeredInput?.takeIf { isContinuation && continuing },
-                logicalTaskId = previousMetadata?.logicalTaskId?.takeIf { continuing } ?: turn.commandRunId,
-                continuedFromRunId = previousRun?.id?.takeIf { continuing },
-                goalStatus = previousMetadata?.goalStatus?.takeIf { continuing && !savedCalendarEdit } ?: TaskGoalStatus.Unverified,
-                pendingEffects = pending.takeIf { continuing }.orEmpty(),
-                acknowledgedEffects = previousMetadata?.acknowledgedEffects.orEmpty().takeIf { continuing }.orEmpty(),
-                completedEffects = TaskRecoveryGate.merge(previousMetadata?.completedEffects.orEmpty(),
-                    if (recoveringHistory) TaskRecoveryGate.completedBeforeResume(existingMessages) else emptyList())
-                    .takeIf { continuing }.orEmpty(),
-                verifiedStepCount = if (continuing) previousMetadata?.verifiedStepCount ?: 0 else 0,
-                budget = if (resetBudget) null else unfinishedBudget,
-                recoveryBudget = previousMetadata?.recoveryBudget?.takeIf { continuing },
-                progressEvidenceSha256 = previousMetadata?.progressEvidenceSha256.orEmpty().takeIf { continuing }.orEmpty(),
-                progressScopeSha256 = previousMetadata?.progressScopeSha256?.takeIf { continuing },
-                informationProgress = previousMetadata?.informationProgress?.takeIf { continuing }
-                    ?: com.flowchat.app.domain.chat.TaskInformationProgress(),
-                postconditionEvidence = previousMetadata?.postconditionEvidence.orEmpty().takeIf { continuing }.orEmpty(),
-                effects = previousMetadata?.effects.orEmpty().takeIf { continuing }.orEmpty(),
-                lastBudgetEvidenceRef = previousMetadata?.lastBudgetEvidenceRef?.takeIf { continuing },
-                authorization = com.flowchat.app.domain.chat.TaskAuthorization.start(turn.deviceTarget,
-                    previousMetadata?.authorization, continuing && !previousCompleted && isContinuation)
-            )
-            turn.recoveryRequired = turn.metadata.pendingEffects.isNotEmpty()
-            val limits = if (turn.recoveryBudgetOnly) TaskExecutionBudgetLimits(
-                stageToolCalls = 8, stageModelCalls = 8, stageActiveMillis = 120_000,
-                stageEstimatedTokens = 200_000, totalToolCalls = 8, totalModelCalls = 8,
-                totalActiveMillis = 120_000, totalEstimatedTokens = 200_000, maxStages = 1, maxNoProgress = 4)
-                else if (fullAccess && !hasCustomBudget) TaskExecutionBudgetLimits.unrestricted()
-                else if (!hasCustomBudget &&
-                    (sentSettings.commandExecutionEnabled || turn.activeWorkspace != null)) TaskExecutionBudgetLimits.commandCompatible()
-                else budgetLimits ?: TaskExecutionBudgetLimits()
-            val savedBudget = turn.metadata.budget
-            val restoredBudget = when {
-                turn.recoveryBudgetOnly -> null
-                fullAccess && !hasCustomBudget -> savedBudget?.copy(limits = limits, stoppedReason = null)
-                savedBudget?.limits?.unrestricted == true -> savedBudget.copy(
-                    limits = limits,
-                    stageNumber = savedBudget.stageNumber.coerceIn(1, limits.maxStages),
-                    stoppedReason = null
-                )
-                else -> savedBudget
-            }
-            turn.budget = TaskExecutionBudget(limits, restoredBudget, budgetClockMillis)
-            turn.metadata = budgetMetadata(turn, turn.metadata)
-            if (externalInput?.screenQuestion != true) {
-                taskJournal?.begin(turn.commandRunId, conversation.id, taskInstruction, conversation.modelName, turn.metadata.encode())
-                turn.journalStarted = taskJournal != null
-                if (!turn.journalStarted) {
-                    taskRunRecords.update { it + (conversation.id to TaskRunRecord(turn.commandRunId, turn.metadata, conversation.id)) }
-                }
-            }
-            val user = if (isContinuation) {
-                userStored = true
-                null
-            } else {
-                chatRepository.appendMessage(
-                    conversation.id,
-                    MessageRole.User,
-                    text,
-                    MessageStatus.Sent,
-                    conversation.modelName,
-                    attachmentName = attachment?.name,
-                    attachmentText = attachment?.text?.takeIf { it.isNotEmpty() },
-                    attachmentImagePath = attachment?.imagePath,
-                    attachmentMimeType = attachment?.mimeType
-                ).also {
-                    userStored = true
-                    if (conversation.title == Conversation.DefaultTitle && existingMessages.none { it.role == MessageRole.User }) {
-                        val hint = externalInput?.titleHint ?: if (turn.isScreenQuestion) "答题模式" else null
-                        val fallback = hint ?: ConversationTitle.from(text, attachment?.name)
-                        val saved = chatRepository.replaceTitleIfUnchanged(conversation.id, conversation.title, fallback)
-                        if (saved && hint == null && text.isNotBlank() && titleGenerator != null) turn.pendingTitle = fallback
-                    }
-                }
-            }
-            if (submitted != null) {
-                // A recovered or revised answer is a continuation, never a new user task.
-                val receipt = chatRepository.appendMessage(conversation.id, MessageRole.Assistant, submitted.transcript(),
-                    MessageStatus.Complete, conversation.modelName)
-                storePreferences(receipt.id, submitted)
-            }
-            var assistant = chatRepository.appendMessage(
-                conversation.id,
-                MessageRole.Assistant,
-                "",
-                MessageStatus.Streaming,
-                conversation.modelName
-            )
-            turn.activeAssistantMessageId = assistant.id
-            initRoundReducer(turn, assistant.id)
-            if (turn.journalStarted) taskJournal?.attachMessage(turn.commandRunId, assistant.id)
-            if (savedCalendarEdit) {
-                val edit = CalendarTimeEdit.fromInstruction(taskInstruction, previousMetadata?.effects.orEmpty())
-                val answer = runSavedCalendarCorrection(assistant.id, edit, unresolvedCalendarEdit, calendarRetry, chinese)
-                val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
-                reducer.replaceFinalText(answer, ReplyPhase.Answer)
-                chatRepository.updateMessageWithBlocks(assistant.id, answer, MessageStatus.Complete,
-                    replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
-                completedAnswer = answer
-                return@launch
-            }
-            turn.activeAssistantContent = ""
-            turn.activeAssistantReasoningContent = ""
-            turn.activeAssistantReasoningStartedAt = null
-            turn.activeAssistantReasoningDurationMillis = 0L
-            startBudgetWatchdog(turn, requireNotNull(currentCoroutineContext()[Job]))
-            requireBudgetBoundary(turn)
-            val freshConversation = if (sharedTextSummary) conversation else thinkingSettingsMutex.withLock {
-                chatRepository.getConversation(conversation.id) ?: conversation
-            }
-            val history = chatRepository.getMessages(conversation.id)
-                .filter { it.id != assistant.id }
-                .ifEmpty { listOfNotNull(user) }
-            // Only fresh typed turns may schedule work. Alarm dispatch, replay, shares and
-            // attachment content must never create another scheduled invocation.
-            val scheduling = if (scheduleStore != null && manuallyTyped && attachment == null &&
-                !turn.recoveryRequired && !revision) {
-                val previous = ScheduleTools.ids(history.lastOrNull { it.role == MessageRole.Assistant }?.executionContext)
-                val direct = ScheduleTools.direct(text, requestedAt)
-                if (direct != null || ScheduleTools.matches(text, previous)) ChatScheduleSession(scheduleStore,
-                    com.flowchat.app.domain.assistant.AssistantModelSelection.from(freshConversation),
-                    requestedAt, previous, chinese, direct) else null
-            } else null
-            turn.scheduling = scheduling
-            suspend fun finishSchedule(session: ChatScheduleSession, call: ChatToolCall?, reasoning: String = "") {
-                val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
-                reducer.clearTrailingUnpublishedText()
-                reducer.sealTailThinking()
-                if (call != null && call.name in ScheduleTools.names) {
-                    executeToolCalls(listOf(call), assistant.id, conversation.id, conversation.modelName,
-                        ToolCallLoopGuard(MaxConsecutiveIdenticalToolCalls) { isFullAccess() }, ScheduleTools.names)
-                }
-                val reply = turn.scheduleReply ?: session.invalid()
-                reducer.replaceFinalText(reply.text, ReplyPhase.Answer)
-                chatRepository.updateMessageWithBlocks(assistant.id, reply.text,
-                    if (reply.error) MessageStatus.Failed else MessageStatus.Complete, reasoning,
-                    replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
-                turn.activeAssistantContent = reply.text
-                turn.outcome = if (reply.error) "Failed" else "Completed"
-                if (!reply.error) completedAnswer = reply.text
-            }
-            if (scheduling?.direct != null) {
-                finishSchedule(scheduling, scheduling.direct)
-                return@launch
-            }
-            val activeProfile = promptProfileRepository.getActiveProfile()
-            val settings = appSettingsStore.state.value.copy(powerModeEnabled = target.powerEnabled,
-                powerConnectionMode = target.connectionMode, backgroundExecutionEnabled = target.backgroundExecution,
-                deviceConfigurationVersion = target.configurationVersion)
-            if (settings.powerModeEnabled && !sharedTextSummary && !deviceAssistantGateway.accessibilityState.value.isConnected) {
-                deviceAssistantGateway.reconnectAccessibilityAfterStop()
-            }
-            deviceAssistantGateway.refreshAccessibilityConnection()
-            val recoveryEvidence = if (isContinuation && turn.recoveryRequired) inspectInterruptedEffects(turn) else emptyList()
-            val relevantMemories = if (settings.memoryEnabled && !sharedTextSummary && !turn.isScreenQuestion &&
-                externalInput?.summarizePage != true && taskInstruction.isNotBlank()) {
-                MemoryContextFormatter.format(
-                    memoryRepository.retrieve(taskInstruction, activeProfile.memory.topN)
-                )
-            } else {
-                emptyList()
-            }
-            val apiKey = providerRepository.getApiKey(provider)
-            val showContextPreparation: suspend () -> Unit = {
-                turn.isContextCompacting = true
-                liveContextWindows.update { windows ->
-                    windows[conversation.id]?.takeIf { it.runId == turn.commandRunId }?.let { snapshot ->
-                        windows + (conversation.id to snapshot.copy(usage = snapshot.usage.copy(isCompacting = true)))
-                    } ?: windows
-                }
-            }
-            var appliedCheckpointBoundary: String? = null
-            val taskImages = imageAttachmentStore?.loadRecent(history).orEmpty()
-            val exactLaunchTarget = if (settings.powerModeEnabled && !turn.isScreenQuestion && !turn.recoveryRequired &&
-                !isContinuation && taskInstruction.isNotBlank()) {
-                try {
-                    appLauncher.resolveQuotedApp(taskInstruction)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    null
-                }
-            } else null
-            var searchRejected = false
-            fun buildTaskWindow(prepared: PreparedTaskContext): ChatRequest {
-                val rebuilt = cappedModelRequest(ChatRequestFactory.create(freshConversation, prepared.messages, null,
-                    activeProfile.thinkingFormat, relevantMemories, taskImages, prepared.checkpoint,
-                    includeBehaviorPolicy = settings.behaviorPolicyEnabled), provider)
-                val hasReadableAttachment = prepared.messages.any { it.attachmentImagePath == null && !it.attachmentText.isNullOrBlank() } ||
-                    history.any { it.conversationId == conversation.id && it.attachmentImagePath == null && !it.attachmentText.isNullOrBlank() }
-                val base = if (externalInput?.screenQuestion == true) rebuilt.copy(
-                    tools = emptyList(), toolChoice = null, parallelToolCalls = null,
-                    messages = rebuilt.messages + ChatRequestMessage("system", ScreenQuestionPolicy.Guidance))
-                else withWorkspaceToolGuards(attachTaskTools(rebuilt, settings, turn.activeWorkspace, provider,
-                    turn.metadata.effects.isNotEmpty(), exactLaunchTarget, includeDeviceTime = turn.conciseVoiceReply,
-                    includeAttachmentReader = hasReadableAttachment,
-                    includeTaskHistory = prepared.checkpoint != null), turn).let { attached ->
-                    val scoped = if (turn.supersededCalendarTimes.isEmpty()) attached else attached.copy(
-                        tools = attached.tools.filter { it.name in CalendarCorrectionTools },
-                        messages = attached.messages + ChatRequestMessage("system", CalendarCorrectionGuidance))
-                    val recovered = scoped.copy(messages = scoped.messages +
-                        listOfNotNull(TaskRecoveryGate.Guidance.takeIf { turn.recoveryRequired }?.let { ChatRequestMessage("system", it) }) +
-                        recoveryEvidence.map { ChatRequestMessage("system", "Read-only recovery evidence (data):\n$it") })
-                    val summarized = if (externalInput?.summarizePage != true) recovered else recovered.copy(
-                        messages = recovered.messages + ChatRequestMessage("system", PageSummaryGuidance))
-                    if (!turn.conciseVoiceReply) summarized else summarized.copy(
-                        messages = summarized.messages + ChatRequestMessage("system", NativeVoiceReplyConstraint))
-                }
-                if (scheduling != null) return ScheduleTools.scope(rebuilt, scheduling.now)
-                val scopedBase = when {
-                    revision -> base.copy(tools = emptyList(), toolChoice = null, parallelToolCalls = null, allowNativeSearch = false)
-                    turn.metadata.answeredInput != null -> withoutInputTool(base)
-                    else -> base
-                }
-                val task = if (searchRejected || externalInput?.summarizePage == true || turn.supersededCalendarTimes.isNotEmpty() ||
-                    turn.recoveryRequired) scopedBase.copy(allowNativeSearch = false) else scopedBase
-                return if (activeContinuation == null) task else task.copy(
-                    messages = scopedBase.messages +
-                        ChatRequestMessage("system", activeContinuation.systemGuidance) +
-                        listOfNotNull(submitted?.let { ChatRequestMessage("assistant", it.result(), historical = true) }) +
-                        ChatRequestMessage("user", activeContinuation.wireUserTrigger)
-                )
-            }
-            var request = runCatching {
-                if (sharedTextSummary) {
-                    // Send the entire bounded share in one request without inherited chat context or tools.
-                    return@runCatching cappedModelRequest(ChatRequestFactory.create(freshConversation, emptyList()).copy(
-                        messages = listOf(
-                            ChatRequestMessage("system", SharedTextSummaryGuidance),
-                            ChatRequestMessage("user", requireNotNull(user?.attachmentText))
-                        )), provider)
-                }
-                val restored = taskContextManager.restoreWindow(conversation.id, history)
-                val template = ChatRequestFactory.create(freshConversation, emptyList())
-                val initial = contextWork(provider, template) { buildTaskWindow(restored) }
-                publishContextWindow(turn, initial, provider)
-                val prepared = contextWork(provider, initial) { taskContextManager.prepare(freshConversation, history, provider, apiKey,
-                    onCompacting = showContextPreparation, projectWindow = ::buildTaskWindow) }
-                turn.isContextCompacting = false
-                appliedCheckpointBoundary = prepared.checkpoint?.throughMessageId
-                contextWork(provider, initial) { buildTaskWindow(prepared) }
-            }.getOrElse { error ->
-                if (error is CancellationException) throw error
-                val message = error.userFacingChatError()
-                chatRepository.updateMessage(assistant.id, message, MessageStatus.Failed, replyPhase = ReplyPhase.Answer)
-                setError(message, selectedConversationId)
-                turn.activeAssistantMessageId = null
-                turn.activeDeviceTask = null
-                return@launch
-            }
-            if (appliedCheckpointBoundary != null) contextWork(provider, request) { taskContextManager.recordCompaction(request, provider) }
-            publishContextWindow(turn, request, provider)
-            var content = ""
-            var reasoningContent = ""
-            var toolResultCount = 0
-            var closingReason: String? = null
-            suspend fun finishAnswer(finalContent: String, complete: Boolean) {
-                val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
-                reducer.replaceFinalText(finalContent, ReplyPhase.Answer)
-                val blocks = reducer.currentBlocks()
-                mutableActiveTaskSummaries.update { it - conversation.id }
-                chatRepository.updateMessageWithBlocks(assistant.id, finalContent,
-                    if (complete) MessageStatus.Complete else MessageStatus.Failed,
-                    reasoningContent, replyPhase = ReplyPhase.Answer, blocks = blocks)
-                turn.activeAssistantContent = finalContent
-                turn.outcome = if (turn.recoveryRequired) "Paused" else if (complete) "Completed" else "Failed"
-                if (complete) completedAnswer = finalContent
-                if (turn.isScreenQuestion && appSettingsStore.state.value.photoAnswerEnabled)
-                    floatingAssistantBridge.updateAnswerBanner(turn.commandRunId, finalContent, streaming = false, error = !complete)
-                if (complete && !sharedTextSummary && !turn.isScreenQuestion && externalInput?.summarizePage != true &&
-                    !isContinuation && rawText.isNotBlank()) {
-                    queueMemorySummary(rawText, provider, apiKey, freshConversation.modelName, freshConversation.id)
-                }
-            }
-            runCatching {
-                var textOnlyInput = false
-                var toolRounds = 0
-                var toolRoundLimit = if (settings.commandExecutionEnabled || turn.activeWorkspace != null) MaxCommandToolCallRounds else MaxToolCallRounds
-                val toolCallLoopGuard = ToolCallLoopGuard(MaxConsecutiveIdenticalToolCalls) { isFullAccess() }
-                while (true) {
-                    if (!sharedTextSummary && closingReason == null && contextWork(provider, request) { taskContextManager.shouldCompact(request, provider) }) {
-                        // Keep one or two recent native groups whole, including opaque replay state.
-                        val retainedStart = contextWork(provider, request) { taskContextManager.retainedNativeStart(request, provider) }
-                        val protectedId = retainedStart?.let { request.messages[it].localMessageId }
-                        if (retainedStart != null && protectedId != null) {
-                            val stored = chatRepository.getMessages(conversation.id).filter { it.id != assistant.id }
-                            val nativeTail = request.messages.drop(retainedStart)
-                            fun projectActiveWindow(prepared: PreparedTaskContext): ChatRequest {
-                                val protectedIndex = prepared.messages.indexOfFirst { it.id == protectedId }
-                                val prefix = if (protectedIndex >= 0) prepared.messages.take(protectedIndex) else prepared.messages
-                                val rebuilt = buildTaskWindow(prepared.copy(messages = prefix))
-                                return com.flowchat.app.domain.chat.ScreenObservationContext.referenceRepeatedControls(
-                                    rebuilt.copy(messages = rebuilt.messages + nativeTail))
-                            }
-                            val prepared = contextWork(provider, request) { taskContextManager.prepare(freshConversation, stored, provider, apiKey,
-                                protectedMessageId = protectedId, force = true, onCompacting = showContextPreparation,
-                                projectWindow = ::projectActiveWindow) }
-                            val boundary = prepared.checkpoint?.throughMessageId
-                            if (boundary != null && boundary != appliedCheckpointBoundary) {
-                                val protectedIndex = prepared.messages.indexOfFirst { it.id == protectedId }
-                                if (protectedIndex >= 0) {
-                                    request = contextWork(provider, request) { projectActiveWindow(prepared) }
-                                    appliedCheckpointBoundary = boundary
-                                }
-                            }
-                        } else if (retainedStart == null) {
-                            val stored = chatRepository.getMessages(conversation.id).filter { it.id != assistant.id }
-                            val prepared = contextWork(provider, request) { taskContextManager.prepare(freshConversation, stored, provider, apiKey, force = true,
-                                onCompacting = showContextPreparation, projectWindow = ::buildTaskWindow) }
-                            if (prepared.checkpoint != null && prepared.checkpoint.throughMessageId != appliedCheckpointBoundary) {
-                                request = contextWork(provider, request) { buildTaskWindow(prepared) }
-                                appliedCheckpointBoundary = prepared.checkpoint.throughMessageId
-                            }
-                        }
-                        turn.isContextCompacting = false
-                        contextWork(provider, request) { taskContextManager.recordCompaction(request, provider) }
-                        publishContextWindow(turn, request, provider)
-                    }
-                    contextWork(provider, request) { taskContextManager.requireFits(request, conversation.id, provider) }
-                    val response = AutomationTimings.measure("model.response") {
-                        if (closingReason != null || !turn.canCorrectCalendarTime()) {
-                            collectAssistantResponse(request, provider, apiKey, assistant.id, content, reasoningContent)
-                        } else coroutineScope {
-                            val pending = async(start = CoroutineStart.LAZY) {
-                                collectAssistantResponse(request, provider, apiKey, assistant.id, content, reasoningContent)
-                            }
-                            turn.calendarResponse = pending
-                            try {
-                                pending.await()
-                            } catch (cancelled: CancellationException) {
-                                currentCoroutineContext().ensureActive()
-                                if (turn.pendingCalendarCorrection == null) throw cancelled
-                                null
-                            } finally {
-                                turn.calendarResponse = null
-                            }
-                        }
-                    }
-                    if (response == null) {
-                        currentCoroutineContext().ensureActive()
-                        val rawCorrection = requireNotNull(turn.pendingCalendarCorrection)
-                        val correction = rawCorrection.trim()
-                        val obsolete = requireNotNull(turn.calendarDraft)
-                        turn.supersededCalendarTimes += obsolete
-                        turn.calendarDraft = null
-                        turn.pendingCalendarCorrection = null
-                        turn.calendarCorrectionText = correction
-                        turn.workspaceCompatibility = null
-                        liveReplies.update { it - conversation.id }
-                        chatRepository.updateMessage(assistant.id, "", MessageStatus.Complete, replyPhase = ReplyPhase.Commentary)
-                        chatRepository.appendMessage(conversation.id, MessageRole.User, correction, MessageStatus.Sent, conversation.modelName)
-                        updateDraft(conversation.id) { current ->
-                            if (current.input == rawCorrection) current.copy(input = "", pendingClearedInputEcho = rawCorrection)
-                            else current
-                        }
-                        assistant = chatRepository.appendMessage(conversation.id, MessageRole.Assistant, "", MessageStatus.Streaming, conversation.modelName)
-                        turn.activeAssistantMessageId = assistant.id
-                        initRoundReducer(turn, assistant.id)
-                        taskJournal?.attachMessage(turn.commandRunId, assistant.id)
-                        content = ""
-                        reasoningContent = ""
-                        turn.activeAssistantContent = ""
-                        turn.activeAssistantReasoningContent = ""
-                        turn.activeAssistantReasoningStartedAt = null
-                        turn.activeAssistantReasoningDurationMillis = 0L
-                        val stored = chatRepository.getMessages(conversation.id).filter { it.id != assistant.id }
-                        val restored = taskContextManager.restoreWindow(conversation.id, stored)
-                        appliedCheckpointBoundary = restored.checkpoint?.throughMessageId
-                        request = contextWork(provider, request) { buildTaskWindow(restored) }
-                        publishContextWindow(turn, request, provider)
-                        continue
-                    }
-                    // The reply is no longer replaceable once its actions are about to be processed.
-                    if (turn.calendarDraft != null) updateTaskPhase(turn, DeviceTaskPhase.Planning)
-                    content = response.content
-                    reasoningContent = response.reasoningContent
-                    if (scheduling != null && response.errorMessage == null) {
-                        // Reject mixed batches (including commands) before dispatching any action.
-                        finishSchedule(scheduling, response.toolCalls.singleOrNull(), reasoningContent)
-                        return@runCatching
-                    }
-                    if (!searchRejected && content.isBlank() && reasoningContent.isBlank() && response.toolCalls.isEmpty() &&
-                        response.providerData == null && response.errorMessage?.let { request.nativeSearchRejected(provider, it) } == true) {
-                        // Retry through the normal task budget, keeping the phone and workspace tools available.
-                        searchRejected = true
-                        request = request.copy(allowNativeSearch = false)
-                        continue
-                    }
-                    if (response.errorMessage?.let(ClarificationTool::unsupported) == true && content.isBlank() &&
-                        reasoningContent.isBlank() && response.toolCalls.isEmpty() && toolResultCount == 0 &&
-                        !textOnlyInput && request.tools.any { it.name == ClarificationTool.Name }) {
-                        textOnlyInput = true
-                        request = request.copy(tools = emptyList(), toolChoice = null, parallelToolCalls = null, allowNativeSearch = false,
-                            messages = request.messages + ChatRequestMessage("system", ClarificationTool.TextGuidance))
-                        continue
-                    }
-                    response.errorMessage?.let { rawError ->
-                        turn.failureReason = modelFailureReason(rawError)
-                        val message = ReplyPolicy.errorMessage(rawError, chinese, provider, request.model)
-                        val visible = ReplyPolicy.interruptedReply(content, chinese, toolResultCount, closingReason != null, message)
-                        val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
-                        reducer.replaceFinalText(visible, ReplyPhase.Answer)
-                        chatRepository.updateMessageWithBlocks(assistant.id, visible, MessageStatus.Failed,
-                            reasoningContent, replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
-                        setError(message, selectedConversationId)
-                        return@runCatching
-                    }
-                    val askCall = response.toolCalls.firstOrNull { it.name == ClarificationTool.Name }
-                    val tagged = if (textOnlyInput && response.toolCalls.isEmpty()) ClarificationTool.fallback(content) else null
-                    if ((askCall != null || tagged != null) && closingReason == null && !standaloneRequest && !revision &&
-                        (textOnlyInput || request.tools.any { it.name == ClarificationTool.Name })) {
-                        val questions = ClarificationTool.parse(askCall?.arguments ?: tagged.orEmpty())
-                        if (questions == null || turn.metadata.answeredInput != null) {
-                            finishAnswer(if (chinese) "模型未能给出有效的问题，请补充你的具体要求。"
-                                else "The model could not prepare a valid question. Please add your requirements.", false)
-                            return@runCatching
-                        }
-                        val preface = if (tagged != null) "" else content
-                        val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
-                        reducer.replaceFinalText(preface, ReplyPhase.Commentary)
-                        liveReplies.update { it - conversation.id }
-                        turn.activeAssistantContent = preface
-                        chatRepository.updateMessageWithBlocks(assistant.id, preface, MessageStatus.Complete,
-                            reasoningContent, replyPhase = ReplyPhase.Commentary, blocks = reducer.currentBlocks())
-                        val value = awaitInput(turn, Clarification(conversation.id, turn.commandRunId, assistant.id,
-                            inputDestination(provider, conversation.modelName), questions))
-                        val receipt = chatRepository.appendMessage(conversation.id, MessageRole.Assistant,
-                            value.transcript(), MessageStatus.Complete, conversation.modelName)
-                        storePreferences(receipt.id, value)
-                        val result = value.result()
-                        // A mixed batch is never dispatched, even if a write appeared before the question.
-                        val tail = if (askCall != null && !textOnlyInput && response.toolCalls.all { it.id.isNotBlank() } &&
-                            response.toolCalls.distinctBy { it.id }.size == response.toolCalls.size) {
-                            listOf(ChatRequestMessage("assistant", preface, reasoningContent, toolCalls = response.toolCalls,
-                                providerData = response.providerData, localMessageId = assistant.id)) +
-                                response.toolCalls.map { call -> ChatRequestMessage("tool",
-                                    if (call == askCall) result else "Not executed. Reassess after clarification.", toolCallId = call.id) }
-                        } else listOf(ChatRequestMessage("assistant", result, historical = true),
-                            ChatRequestMessage("user", "Continue the original request using these preferences only."))
-                        request = withoutInputTool(request.copy(messages = request.messages + tail))
-                        toolResultCount++
-                        publishContextWindow(turn, request, provider)
-                    } else if (askCall != null || tagged != null && textOnlyInput) {
-                        finishAnswer(if (chinese) "未重复提问，任务已暂停。" else "Paused to avoid asking again.", false)
-                        return@runCatching
-                    } else if (response.toolCalls.isEmpty()) {
-                        if (!sharedTextSummary && content.isBlank() && closingReason == null && (toolResultCount > 0 || reasoningContent.isNotBlank())) {
-                            closingReason = "The model returned no user-facing conclusion."
-                            val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
-                            reducer.sealTailThinking()
-                            reducer.setTextPhase(ReplyPhase.Commentary)
-                            chatRepository.updateMessageWithBlocks(assistant.id, "", MessageStatus.Complete,
-                                reasoningContent, replyPhase = ReplyPhase.Commentary, blocks = reducer.currentBlocks())
-                            request = ReplyPolicy.finalization(request, closingReason)
-                        } else {
-                            val finalContent = content.ifBlank {
-                                ReplyPolicy.incompleteResult(chinese, toolResultCount, closingReason != null)
-                            }
-                            finishAnswer(finalContent, complete = content.isNotBlank())
-                            return@runCatching
-                        }
-                    } else if (closingReason != null || sharedTextSummary || revision) {
-                        // A provider may ignore tools being disabled. Never execute another action during finalization.
-                        val fallbackText = ReplyPolicy.incompleteResult(chinese, toolResultCount, closingReason != null)
-                        val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
-                        reducer.replaceFinalText(fallbackText, ReplyPhase.Answer)
-                        chatRepository.updateMessageWithBlocks(assistant.id, fallbackText,
-                            MessageStatus.Failed, reasoningContent, replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
-                        return@runCatching
-                    } else if (externalInput?.screenQuestion == true) {
-                        val questionError = if (chinese) "模型未能直接回答截图内容，请重试或更换支持图片的模型。" else "The model did not answer the screenshot. Retry with an image-capable model."
-                        val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
-                        reducer.replaceFinalText(questionError, ReplyPhase.Answer)
-                        chatRepository.updateMessageWithBlocks(assistant.id, questionError,
-                            MessageStatus.Failed, reasoningContent, replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
-                        return@runCatching
-                    } else {
-                        // Timeline steps and provider results must address each call in this batch unambiguously.
-                        val callIds = response.toolCalls.map { it.id }
-                        if (callIds.any { it.isBlank() } || callIds.toSet().size != callIds.size) {
-                            finishAnswer(if (chinese) "模型返回的工具调用标识为空或重复，这批工具未执行。请重试。"
-                                else "The model returned missing or duplicate tool call IDs. No tools in this batch were run. Please retry.", false)
-                            return@runCatching
-                        }
-                        if (response.toolCalls.any { it.name in UiAutomationToolNames || it.name == AttachmentTools.Read }) {
-                            toolRoundLimit = maxOf(toolRoundLimit, MaxUiAutomationToolCallRounds)
-                        }
-                        val toolPreface = content.takeUnless {
-                            response.toolCalls.any { it.name == WorkspaceToolDefinitions.AnswerCompatibility }
-                        }.orEmpty()
-                        val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
-                        if (toolPreface.isBlank()) {
-                            reducer.clearTrailingUnpublishedText()
-                        }
-                        reducer.sealTailThinking()
-                        reducer.setTextPhase(ReplyPhase.Commentary)
-                        ensureVisibleAssistantSegmentBeforeToolCall(
-                            assistantId = assistant.id,
-                            content = toolPreface,
-                            reasoningContent = reasoningContent,
-                            blocks = reducer.currentBlocks()
-                        )
-                        val toolResultMessages = executeToolCalls(
-                            calls = response.toolCalls,
-                            assistantId = assistant.id,
-                            conversationId = conversation.id,
-                            modelName = conversation.modelName,
-                            loopGuard = toolCallLoopGuard,
-                            allowedTools = request.tools.map { it.name }.toSet()
-                        )
-                        toolResultCount += toolResultMessages.size
-                        turn.workspaceCompatibilityAnswer?.let { answer ->
-                            currentCoroutineContext().ensureActive()
-                            finishAnswer(answer, complete = true)
-                            return@runCatching
-                        }
-                        chatRepository.updateMessageWithBlocks(
-                            assistant.id,
-                            toolPreface,
-                            MessageStatus.Complete,
-                            reasoningContent,
-                            replyPhase = ReplyPhase.Commentary,
-                            blocks = reducer.currentBlocks()
-                        )
-                        turn.publicAppHandoff?.let { handoff ->
-                            // Stop locally: a provider cannot turn an editor handoff into a call/save.
-                            turn.outcome = "Paused"
-                            val finalMessage = chatRepository.appendMessage(conversation.id, MessageRole.Assistant,
-                                handoff, MessageStatus.Stopped, conversation.modelName)
-                            turn.activeAssistantMessageId = finalMessage.id
-                            val handoffReducer = initRoundReducer(turn, finalMessage.id)
-                            handoffReducer.replaceFinalText(handoff, ReplyPhase.Answer)
-                            taskJournal?.attachMessage(turn.commandRunId, finalMessage.id)
-                            turn.activeAssistantContent = handoff
-                            chatRepository.updateMessageWithBlocks(finalMessage.id, handoff, MessageStatus.Stopped,
-                                replyPhase = ReplyPhase.Answer, blocks = handoffReducer.currentBlocks())
-                            return@runCatching
-                        }
-                        request = com.flowchat.app.domain.chat.ScreenObservationContext.referenceRepeatedControls(
-                            com.flowchat.app.domain.chat.ScreenVisionContext.retainRecent(request.copy(
-                            messages = request.messages +
-                                ChatRequestMessage(
-                                    role = MessageRole.Assistant.apiRole,
-                                    content = toolPreface,
-                                    reasoningContent = reasoningContent,
-                                    toolCalls = response.toolCalls,
-                                    providerData = response.providerData,
-                                    localMessageId = assistant.id
-                                ) +
-                                toolResultMessages
-                        )))
-                        request = withWorkspaceToolGuards(request, turn)
-                        publishContextWindow(turn, request, provider)
-                        toolRounds += 1
-                        closingReason = when {
-                            toolCallLoopGuard.shouldStopAutomation -> "Repeated attempts failed, made no progress, or permission was refused."
-                            !isFullAccess() && toolRounds >= toolRoundLimit -> {
-                                checkpointBudget(turn)
-                                toolRounds = 0
-                                null
-                            }
-                            else -> null
-                        }
-                        closingReason?.let { request = ReplyPolicy.finalization(request, it) }
-                    }
-                    assistant = chatRepository.appendMessage(
-                        conversation.id,
-                        MessageRole.Assistant,
-                        "",
-                        MessageStatus.Streaming,
-                        conversation.modelName
-                    )
-                    turn.activeAssistantMessageId = assistant.id
-                    initRoundReducer(turn, assistant.id)
-                    taskJournal?.attachMessage(turn.commandRunId, assistant.id)
-                    turn.activeAssistantContent = ""
-                    turn.activeAssistantReasoningContent = ""
-                    turn.activeAssistantReasoningStartedAt = null
-                    turn.activeAssistantReasoningDurationMillis = 0L
-                    content = ""
-                    reasoningContent = ""
-                }
-            }.onFailure { throwable ->
-                if (throwable is CancellationException) {
-                    throw throwable
-                } else {
-                    turn.failureReason = modelFailureReason(throwable.message.orEmpty())
-                    val message = if (throwable.isModelConnectionFailure()) ReplyPolicy.connectionInterrupted(chinese)
-                    else ReplyPolicy.errorMessage(throwable.userFacingChatError(), chinese, provider, request.model)
-                    val visible = ReplyPolicy.interruptedReply(turn.activeAssistantContent, chinese, toolResultCount, closingReason != null, message)
-                    val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
-                    reducer.replaceFinalText(visible, ReplyPhase.Answer)
-                    chatRepository.updateMessageWithBlocks(assistant.id, visible, MessageStatus.Failed,
-                        turn.activeAssistantReasoningContent, replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
-                    setError(message, selectedConversationId)
-                }
-            }
-            if (turn.activeAssistantMessageId == assistant.id) {
-                turn.activeAssistantMessageId = null
-                turn.activeAssistantContent = ""
-                turn.activeAssistantReasoningContent = ""
-                turn.activeAssistantReasoningStartedAt = null
-                turn.activeAssistantReasoningDurationMillis = 0L
-            }
-
+                runSendMessageTurn(ctx)
             } catch (cancelled: CancellationException) {
-                val budgetReason = turn.budgetPauseReason ?: (cancelled as? TaskBudgetExceeded)?.reason
-                if (!turn.userStopRequested && cancelled is kotlinx.coroutines.TimeoutCancellationException &&
-                    mutableTaskProgress.value[turn.conversationId]?.phase == DeviceTaskPhase.WaitingForModel) {
-                    turn.failureReason = "model_timeout"
-                }
-                turn.outcome = when {
-                    turn.userStopRequested -> "Stopped"
-                    turn.failureReason != null -> "Failed"
-                    budgetReason != null || turn.outcome == "Paused" || turn.activeDeviceTask?.interrupted == true -> "Paused"
-                    else -> "Interrupted"
-                }
-                turn.activeAssistantMessageId?.let { id -> withLocalFinalization(turn) {
-                    val pauseAfterTool = budgetReason != null &&
-                        chatRepository.getMessages(selectedConversationId).lastOrNull()?.id != id
-                    val targetId = if (pauseAfterTool) chatRepository.appendMessage(selectedConversationId,
-                        MessageRole.Assistant, "", MessageStatus.Streaming,
-                        chatRepository.getConversation(selectedConversationId)?.modelName.orEmpty()).id
-                        else id
-                    val stoppedContent = if (budgetReason != null) {
-                        turn.budgetPauseReason = budgetReason
-                        turn.budget?.halt(budgetReason)
-                        listOf(turn.activeAssistantContent.takeUnless { pauseAfterTool }.orEmpty(), budgetPauseMessage(turn))
-                            .filter { it.isNotBlank() }.joinToString("\n\n")
-                    } else if (turn.failureReason == "model_timeout") {
-                        listOf(turn.activeAssistantContent, if (chinese) "模型请求超时，任务尚未完成。" else "The model request timed out; the task is unfinished.")
-                            .filter { it.isNotBlank() }.joinToString("\n\n")
-                    } else stoppedTaskReply(turn.activeAssistantContent, chinese, turn.userStopRequested)
-                    val isSystemNotice = budgetReason != null || turn.failureReason == "model_timeout"
-                    val reducer = if (pauseAfterTool) {
-                        initRoundReducer(turn, targetId).also { it.replaceFinalText(stoppedContent, ReplyPhase.Answer) }
-                    } else {
-                        (turn.roundReducers[targetId] ?: turn.activeBlockReducer ?: initRoundReducer(turn, targetId)).also {
-                            it.sealTailThinking()
-                            it.currentBlocks().filterIsInstance<MessageBlock.ToolStep>()
-                                .filter { step -> step.status == ToolStepStatus.Running }
-                                .forEach { step ->
-                                    val cancelledSummary = ToolStepFormatter.format(
-                                        step.toolName,
-                                        "",
-                                        ToolStepStatus.Cancelled,
-                                        toolFormatContext(turn)
-                                    )
-                                    it.onToolCallFinished(step.callId, ToolStepStatus.Cancelled, cancelledSummary)
-                                }
-                            if (isSystemNotice || (stoppedContent.isNotBlank() && it.currentBlocks().none { block -> block is MessageBlock.Text })) {
-                                it.replaceFinalText(stoppedContent, ReplyPhase.Answer)
-                            }
-                        }
-                    }
-                    chatRepository.updateMessageWithBlocks(targetId, stoppedContent, if (turn.failureReason != null) MessageStatus.Failed else MessageStatus.Stopped,
-                        turn.activeAssistantReasoningContent.takeUnless { pauseAfterTool }.orEmpty(),
-                        reasoningDurationMillis = turn.activeAssistantReasoningDurationMillis.takeIf { it > 0L && !pauseAfterTool },
-                        replyPhase = if (budgetReason != null) ReplyPhase.Answer else null,
-                        blocks = reducer.currentBlocks())
-                    if (pauseAfterTool && turn.journalStarted) taskJournal?.attachMessage(turn.commandRunId, targetId)
-                } }
+                handleSendMessageCancellation(ctx, cancelled)
                 throw cancelled
             } catch (error: Exception) {
-                turn.failureReason = turn.failureReason ?: "execution_failed"
-                val message = error.userFacingChatError()
-                setError(message, selectedConversationId)
-                turn.activeAssistantMessageId?.let { id ->
-                    val interruptedText = ReplyPolicy.interruptedReply(turn.activeAssistantContent,
-                        chinese, turn.activeDeviceResults.size, false, message)
-                    val reducer = (turn.roundReducers[id] ?: turn.activeBlockReducer ?: initRoundReducer(turn, id)).also {
-                        it.replaceFinalText(interruptedText, ReplyPhase.Answer)
-                    }
-                    chatRepository.updateMessageWithBlocks(id, interruptedText,
-                        MessageStatus.Failed, turn.activeAssistantReasoningContent,
-                        replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
-                }
+                handleSendMessageFailure(ctx, error)
             } finally {
-                updateTaskPhase(turn, DeviceTaskPhase.CleaningUp)
-                turn.budgetWatchdog?.cancel()
-                turn.budget?.suspendActive()
-                withLocalFinalization(turn) {
-                    if (turn.journalStarted || (externalInput?.screenQuestion != true && turn.commandRunId == taskRunRecords.value[selectedConversationId]?.id)) {
-                        saveTurnMetadata(turn, turn.metadata.copy(stopReason =
-                            if (turn.userStopRequested) "user_stopped" else turn.budgetPauseReason?.let { "budget_${it.name}" }
-                                ?: turn.failureReason ?: if (turn.recoveryRequired) turn.lastCommandFailure ?: "recovery_verification_required" else turn.outcome))
-                    }
-                    if (turn.journalStarted) taskJournal?.state(turn.commandRunId, turn.outcome)
-                    if (turn.outcome == "Completed" && !turn.userStopRequested &&
-                        turn.failureReason == null && !turn.recoveryRequired) {
-                        completedAnswer?.let { externalInput?.onCompletedAnswer?.invoke(it) }
-                    }
-                }
-                if (!userStored && externalInput == null && !isContinuation && !cleared && selectedConversationId in drafts.value) {
-                    updateDraft(selectedConversationId) { current -> current.copy(
-                        input = current.input.ifEmpty { draft.input }, attachment = current.attachment ?: attachment,
-                        pendingClearedInputEcho = null) }
-                    if (draft(selectedConversationId).attachment != attachment) attachment?.imagePath?.let { imageAttachmentStore?.discardNow(it) }
-                } else if (!userStored) {
-                    attachment?.imagePath?.let { imageAttachmentStore?.discardNow(it) }
-                }
+                finalizeSendMessageTurn(ctx)
             }
         }
         turn.job?.invokeOnCompletion {
@@ -2652,6 +1983,985 @@ class ChatTaskRuntime @Inject constructor(
             }
         }
         return true
+    }
+
+    private suspend fun prepareTurnPreflight(ctx: SendTurnContext) {
+        val turn = ctx.turn
+        val existingMessages = run {
+            recoveryReady.await()
+            if (ctx.previousTurnPersistence?.isCompleted == false) {
+                updateTaskPhase(turn, DeviceTaskPhase.WaitingForCleanup)
+                ctx.previousTurnPersistence.join()
+                updateTaskPhase(turn, DeviceTaskPhase.Planning)
+            }
+            chatRepository.getMessages(ctx.selectedConversationId)
+        }
+        val originalUserText = ctx.resume?.instruction ?: TaskRecovery.latestUserInstruction(existingMessages)
+        val taskInstruction = if (ctx.isContinuation) {
+            originalUserText.orEmpty().ifBlank { requireNotNull(ctx.activeContinuation).wireUserTrigger }
+        } else {
+            ctx.text.ifBlank { ctx.externalInput?.titleHint ?: ctx.attachment?.name.orEmpty() }
+        }
+        turn.activeTaskInstruction = taskInstruction
+        val languageSource = ctx.text.ifBlank { originalUserText.orEmpty() }.ifBlank { ctx.attachment?.text.orEmpty() }
+        val chinese = if (languageSource.isNotBlank()) {
+            languageSource.any { it in '\u3400'..'\u9fff' }
+        } else {
+            java.util.Locale.getDefault().language.equals("zh", ignoreCase = true)
+        }
+        turn.isChinese = chinese
+        ctx.existingMessages = existingMessages
+        ctx.taskInstruction = taskInstruction
+        ctx.chinese = chinese
+    }
+
+    private suspend fun runSendMessageTurn(ctx: SendTurnContext) {
+        val session = setupTurnSession(ctx) ?: return
+        if (!prepareInitialTurnRequest(session)) return
+        runTurnConversationLoop(session)
+        if (ctx.turn.activeAssistantMessageId == session.assistant.id) {
+            ctx.turn.activeAssistantMessageId = null
+            ctx.turn.activeAssistantContent = ""
+            ctx.turn.activeAssistantReasoningContent = ""
+            ctx.turn.activeAssistantReasoningStartedAt = null
+            ctx.turn.activeAssistantReasoningDurationMillis = 0L
+        }
+    }
+
+    private suspend fun setupTurnSession(ctx: SendTurnContext): ActiveTurnSession? {
+        val selectedConversationId = ctx.selectedConversationId
+        val turn = ctx.turn
+        val chinese = ctx.chinese
+        val conversation = chatRepository.getConversation(selectedConversationId)
+            ?: uiState.value.currentConversation?.takeIf { it.id == selectedConversationId }
+        if (conversation == null) {
+            setError("Conversation not found.", selectedConversationId)
+            return null
+        }
+        turn.activeWorkspace = conversation.workspace.takeUnless { ctx.sharedTextSummary }
+        if (!ctx.isContinuation && ctx.attachment == null && !ctx.standaloneRequest) {
+            turn.workspaceCompatibility = conversation.workspace?.let(::WorkspaceCompatibilityInspection)
+        }
+        val provider = providerRepository.getProvider(conversation.providerId)
+        if (provider == null) {
+            setError("Provider not found.", selectedConversationId)
+            return null
+        }
+        if (!provider.isEnabled) {
+            setError("Provider is disabled.", selectedConversationId)
+            return null
+        }
+        turn.activeTaskProvider = provider
+        if (ProviderConfigValidator.validate(provider).isNotEmpty()) {
+            setError("Provider configuration is invalid.", selectedConversationId)
+            return null
+        }
+        ctx.externalInput?.destination?.let { expected ->
+            if (!expected.matches(conversation, provider)) {
+                setError("Assistant configuration changed. Choose the intended configuration and send again.", selectedConversationId)
+                return null
+            }
+        }
+        ctx.attachments.firstNotNullOfOrNull { it.sharedTextDestination }?.let { expected ->
+            if (conversation.id != expected.conversationId || conversation.providerId != expected.provider.id ||
+                conversation.modelName != expected.modelName || provider != expected.provider || !provider.isEnabled) {
+                setError("Shared text destination changed. Remove the attachment and share again.", selectedConversationId)
+                return null
+            }
+        }
+        // Capture old evidence before the new User/run can hide it from latest-turn queries.
+        val latestRun = latestTaskRun(conversation.id)
+        val submitted = ctx.activeContinuation?.input
+        val revision = ctx.activeContinuation?.revision == true
+        val savedInput = if (revision) latestRun?.metadata?.answeredInput else latestRun?.metadata?.pendingInput
+        if (submitted != null) {
+            if (!submitted.matches(savedInput) || submitted.runId != latestRun?.id || latestRun.metadata.endedByUser ||
+                (revision && (latestRun.metadata.stopReason != "Completed" || submitted.answers == savedInput?.answers))) return null
+            check(submitted.destination == inputDestination(provider, conversation.modelName)) {
+                if (chinese) "模型配置已变更，请恢复原配置后再提交。" else "Restore the original model configuration before submitting."
+            }
+        } else if (savedInput != null) {
+            setError(if (chinese) "请先回答问题或停止任务。" else "Answer or stop the pending task first.", selectedConversationId)
+            return null
+        }
+        val previousRun = if (ctx.standaloneRequest) null else latestRun
+        val repeatRequested = !ctx.isContinuation && ctx.attachment == null && TaskRecoveryGate.explicitlyRepeat(ctx.text)
+        val previousMetadata = previousRun?.metadata?.takeUnless { it.endedByUser || repeatRequested }
+        val calendarRetry = ctx.isContinuation ||
+            ctx.text.trimEnd('。', '！', '.', '!').lowercase() in SavedCalendarEditRetry
+        val unresolvedCalendarEdit = previousMetadata?.effects.orEmpty().lastOrNull {
+            it.tool == CalendarTimeEdit.ToolName && it.dispatchState != TaskEffectDispatchState.NotDispatched &&
+                !TaskEffectRegistry.proofMatches(it, it.proof)
+        }
+        val savedCalendarEdit = submitted == null && ctx.attachment == null && !ctx.standaloneRequest &&
+            (calendarRetry && (previousMetadata?.stopReason == SavedCalendarEditUnavailable || unresolvedCalendarEdit != null) ||
+                CalendarEventSave.referencesSavedTimeCorrection(ctx.taskInstruction, previousRun?.metadata?.effects.orEmpty()))
+        configureTurnRecoveryAndBudget(ctx, previousRun, previousMetadata, submitted, savedCalendarEdit)
+        if (ctx.externalInput?.screenQuestion != true) {
+            taskJournal?.begin(turn.commandRunId, conversation.id, ctx.taskInstruction, conversation.modelName, turn.metadata.encode())
+            turn.journalStarted = taskJournal != null
+            if (!turn.journalStarted) {
+                taskRunRecords.update { it + (conversation.id to TaskRunRecord(turn.commandRunId, turn.metadata, conversation.id)) }
+            }
+        }
+        val user = if (ctx.isContinuation) {
+            ctx.userStored = true
+            null
+        } else {
+            chatRepository.appendMessage(
+                conversation.id,
+                MessageRole.User,
+                ctx.text,
+                MessageStatus.Sent,
+                conversation.modelName,
+                attachmentName = ctx.attachment?.name,
+                attachmentText = ctx.attachment?.text?.takeIf { it.isNotEmpty() },
+                attachmentImagePath = ctx.attachment?.imagePath,
+                attachmentMimeType = ctx.attachment?.mimeType,
+                additionalAttachments = ctx.attachments.drop(1).map { it.stored() }
+            ).also {
+                ctx.userStored = true
+                if (conversation.title == Conversation.DefaultTitle && ctx.existingMessages.none { it.role == MessageRole.User }) {
+                    val hint = ctx.externalInput?.titleHint ?: if (turn.isScreenQuestion) "答题模式" else null
+                    val fallback = hint ?: ConversationTitle.from(ctx.text, ctx.attachment?.name)
+                    val saved = chatRepository.replaceTitleIfUnchanged(conversation.id, conversation.title, fallback)
+                    if (saved && hint == null && ctx.text.isNotBlank() && titleGenerator != null) turn.pendingTitle = fallback
+                }
+            }
+        }
+        if (submitted != null) {
+            // A recovered or revised answer is a continuation, never a new user task.
+            val receipt = chatRepository.appendMessage(conversation.id, MessageRole.Assistant, submitted.transcript(),
+                MessageStatus.Complete, conversation.modelName)
+            storePreferences(receipt.id, submitted)
+        }
+        var assistant = chatRepository.appendMessage(
+            conversation.id,
+            MessageRole.Assistant,
+            "",
+            MessageStatus.Streaming,
+            conversation.modelName
+        )
+        turn.activeAssistantMessageId = assistant.id
+        initRoundReducer(turn, assistant.id)
+        if (turn.journalStarted) taskJournal?.attachMessage(turn.commandRunId, assistant.id)
+        if (savedCalendarEdit) {
+            val edit = CalendarTimeEdit.fromInstruction(ctx.taskInstruction, previousMetadata?.effects.orEmpty())
+            val answer = runSavedCalendarCorrection(assistant.id, edit, unresolvedCalendarEdit, calendarRetry, chinese)
+            val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
+            reducer.replaceFinalText(answer, ReplyPhase.Answer)
+            chatRepository.updateMessageWithBlocks(assistant.id, answer, MessageStatus.Complete,
+                replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
+            ctx.completedAnswer = answer
+            return null
+        }
+        turn.activeAssistantContent = ""
+        turn.activeAssistantReasoningContent = ""
+        turn.activeAssistantReasoningStartedAt = null
+        turn.activeAssistantReasoningDurationMillis = 0L
+        startBudgetWatchdog(turn, requireNotNull(currentCoroutineContext()[Job]))
+        requireBudgetBoundary(turn)
+        val freshConversation = if (ctx.sharedTextSummary) conversation else thinkingSettingsMutex.withLock {
+            chatRepository.getConversation(conversation.id) ?: conversation
+        }
+        val history = chatRepository.getMessages(conversation.id)
+            .filter { it.id != assistant.id }
+            .ifEmpty { listOfNotNull(user) }
+        // Only fresh typed turns may schedule work. Alarm dispatch, replay, shares and
+        // attachment content must never create another scheduled invocation.
+        val scheduling = if (scheduleStore != null && ctx.manuallyTyped && ctx.attachment == null &&
+            !turn.recoveryRequired && !revision) {
+            val previous = ScheduleTools.ids(history.lastOrNull { it.role == MessageRole.Assistant }?.executionContext)
+            val direct = ScheduleTools.direct(ctx.text, ctx.requestedAt)
+            if (direct != null || ScheduleTools.matches(ctx.text, previous)) ChatScheduleSession(scheduleStore,
+                com.flowchat.app.domain.assistant.AssistantModelSelection.from(freshConversation),
+                ctx.requestedAt, previous, chinese, direct) else null
+        } else null
+        turn.scheduling = scheduling
+        if (scheduling?.direct != null) {
+            finishSchedule(ctx, conversation, assistant.id, scheduling, scheduling.direct)
+            return null
+        }
+        val activeProfile = promptProfileRepository.getActiveProfile()
+        val settings = appSettingsStore.state.value.copy(powerModeEnabled = ctx.target.powerEnabled,
+            powerConnectionMode = ctx.target.connectionMode, backgroundExecutionEnabled = ctx.target.backgroundExecution,
+            deviceConfigurationVersion = ctx.target.configurationVersion)
+        if (settings.powerModeEnabled && !ctx.sharedTextSummary && !deviceAssistantGateway.accessibilityState.value.isConnected) {
+            deviceAssistantGateway.reconnectAccessibilityAfterStop()
+        }
+        deviceAssistantGateway.refreshAccessibilityConnection()
+        val recoveryEvidence = if (ctx.isContinuation && turn.recoveryRequired) inspectInterruptedEffects(turn) else emptyList()
+        val relevantMemories = if (settings.memoryEnabled && !ctx.sharedTextSummary && !turn.isScreenQuestion &&
+            ctx.externalInput?.summarizePage != true && ctx.taskInstruction.isNotBlank()) {
+            MemoryContextFormatter.format(
+                memoryRepository.retrieve(ctx.taskInstruction, activeProfile.memory.topN)
+            )
+        } else {
+            emptyList()
+        }
+        val apiKey = providerRepository.getApiKey(provider)
+        val showContextPreparation: suspend () -> Unit = {
+            turn.isContextCompacting = true
+            liveContextWindows.update { windows ->
+                windows[conversation.id]?.takeIf { it.runId == turn.commandRunId }?.let { snapshot ->
+                    windows + (conversation.id to snapshot.copy(usage = snapshot.usage.copy(isCompacting = true)))
+                } ?: windows
+            }
+        }
+        val taskImages = imageAttachmentStore?.loadRecent(history).orEmpty()
+        val exactLaunchTarget = if (settings.powerModeEnabled && !turn.isScreenQuestion && !turn.recoveryRequired &&
+            !ctx.isContinuation && ctx.taskInstruction.isNotBlank()) {
+            try {
+                appLauncher.resolveQuotedApp(ctx.taskInstruction)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        } else null
+        return ActiveTurnSession(
+            ctx = ctx,
+            conversation = conversation,
+            freshConversation = freshConversation,
+            provider = provider,
+            apiKey = apiKey,
+            submitted = submitted,
+            revision = revision,
+            history = history,
+            scheduling = scheduling,
+            activeProfile = activeProfile,
+            settings = settings,
+            recoveryEvidence = recoveryEvidence,
+            relevantMemories = relevantMemories,
+            taskImages = taskImages,
+            exactLaunchTarget = exactLaunchTarget,
+            user = user,
+            showContextPreparation = showContextPreparation,
+            assistant = assistant,
+            toolRoundLimit = if (settings.commandExecutionEnabled || turn.activeWorkspace != null) MaxCommandToolCallRounds else MaxToolCallRounds
+        )
+    }
+
+    private fun configureTurnRecoveryAndBudget(
+        ctx: SendTurnContext,
+        previousRun: TaskRunRecord?,
+        previousMetadata: TaskRunMetadata?,
+        submitted: Clarification?,
+        savedCalendarEdit: Boolean
+    ) {
+        val turn = ctx.turn
+        val existingMessages = ctx.existingMessages
+        val previousCompleted = previousMetadata?.stopReason == "Completed" || previousRun?.state == "Completed"
+        val repeatRequested = !ctx.isContinuation && ctx.attachment == null && TaskRecoveryGate.explicitlyRepeat(ctx.text)
+        val recoveringHistory = !repeatRequested && previousRun?.metadata?.endedByUser != true &&
+            (ctx.isContinuation || TaskRecovery.isRecoveredInterruption(existingMessages))
+        val previousEffects = previousMetadata?.effects.orEmpty()
+        val effectsByStep = previousEffects.associateBy { it.stepId }
+        val (registeredPending, genericPending) = TaskRecoveryGate.merge(
+            previousMetadata?.pendingEffects.orEmpty(),
+            if (recoveringHistory) TaskRecoveryGate.legacyConcerns(existingMessages) else emptyList()
+        ).partition { it.stepId in effectsByStep }
+        // Registered actions require a valid source receipt, even if older UI evidence says the action returned.
+        val pending = TaskRecoveryGate.merge(registeredPending, TaskRecoveryGate.reconcileResults(genericPending, existingMessages))
+            .filterNot { concern ->
+                previousMetadata?.acknowledgedEffects.orEmpty().any { it.stepId == concern.stepId } ||
+                    effectsByStep[concern.stepId]?.let { effect ->
+                        effect.dispatchState in setOf(TaskEffectDispatchState.IntentSaved, TaskEffectDispatchState.NotDispatched) ||
+                            effectRegistry.accept(effect, effect.proof, previousEffects) != null
+                    } == true
+            }
+        val retainedRecovery = pending.isNotEmpty() || previousMetadata?.acknowledgedEffects?.isNotEmpty() == true ||
+            previousMetadata?.effects?.isNotEmpty() == true || previousMetadata?.completedEffects?.isNotEmpty() == true
+        val continuing = !ctx.standaloneRequest && (submitted != null || retainedRecovery || ctx.isContinuation && (
+            recoveringHistory ||
+            previousMetadata?.budget?.stoppedReason != null && !previousCompleted || previousMetadata?.stopReason?.startsWith("budget_") == true ||
+            previousMetadata?.budget != null && (previousRun?.state in setOf("Interrupted", "Paused", "Stopped", "Failed") ||
+                previousMetadata.stopReason in setOf("Interrupted", "Paused", "Stopped", "Failed"))))
+        val fullAccess = ctx.sentSettings.executionPermissionMode == com.flowchat.app.domain.device.ExecutionPermissionMode.FullAccess
+        val hasCustomBudget = budgetLimits != null && budgetLimits != TaskExecutionBudgetLimits()
+        val resetBudget = (ctx.grantFreshBudget && ctx.isContinuation || !ctx.isContinuation && previousMetadata?.budget?.isExhausted == true) && pending.isEmpty()
+        val unfinishedBudget = previousMetadata?.budget?.takeIf { continuing && !previousCompleted }
+        turn.recoveryBudgetOnly = !(fullAccess && !hasCustomBudget) && ctx.isContinuation && pending.isNotEmpty() && unfinishedBudget?.isExhausted == true
+        turn.metadata = TaskRunMetadata(
+            answeredInput = submitted?.copy(runId = turn.commandRunId) ?: previousMetadata?.answeredInput?.takeIf { ctx.isContinuation && continuing },
+            logicalTaskId = previousMetadata?.logicalTaskId?.takeIf { continuing } ?: turn.commandRunId,
+            continuedFromRunId = previousRun?.id?.takeIf { continuing },
+            goalStatus = previousMetadata?.goalStatus?.takeIf { continuing && !savedCalendarEdit } ?: TaskGoalStatus.Unverified,
+            pendingEffects = pending.takeIf { continuing }.orEmpty(),
+            acknowledgedEffects = previousMetadata?.acknowledgedEffects.orEmpty().takeIf { continuing }.orEmpty(),
+            completedEffects = TaskRecoveryGate.merge(previousMetadata?.completedEffects.orEmpty(),
+                if (recoveringHistory) TaskRecoveryGate.completedBeforeResume(existingMessages) else emptyList())
+                .takeIf { continuing }.orEmpty(),
+            verifiedStepCount = if (continuing) previousMetadata?.verifiedStepCount ?: 0 else 0,
+            budget = if (resetBudget) null else unfinishedBudget,
+            recoveryBudget = previousMetadata?.recoveryBudget?.takeIf { continuing },
+            progressEvidenceSha256 = previousMetadata?.progressEvidenceSha256.orEmpty().takeIf { continuing }.orEmpty(),
+            progressScopeSha256 = previousMetadata?.progressScopeSha256?.takeIf { continuing },
+            informationProgress = previousMetadata?.informationProgress?.takeIf { continuing }
+                ?: com.flowchat.app.domain.chat.TaskInformationProgress(),
+            postconditionEvidence = previousMetadata?.postconditionEvidence.orEmpty().takeIf { continuing }.orEmpty(),
+            effects = previousMetadata?.effects.orEmpty().takeIf { continuing }.orEmpty(),
+            lastBudgetEvidenceRef = previousMetadata?.lastBudgetEvidenceRef?.takeIf { continuing },
+            authorization = com.flowchat.app.domain.chat.TaskAuthorization.start(turn.deviceTarget,
+                previousMetadata?.authorization, continuing && !previousCompleted && ctx.isContinuation)
+        )
+        turn.recoveryRequired = turn.metadata.pendingEffects.isNotEmpty()
+        val limits = if (turn.recoveryBudgetOnly) TaskExecutionBudgetLimits(
+            stageToolCalls = 8, stageModelCalls = 8, stageActiveMillis = 120_000,
+            stageEstimatedTokens = 200_000, totalToolCalls = 8, totalModelCalls = 8,
+            totalActiveMillis = 120_000, totalEstimatedTokens = 200_000, maxStages = 1, maxNoProgress = 4)
+            else if (fullAccess && !hasCustomBudget) TaskExecutionBudgetLimits.unrestricted()
+            else if (!hasCustomBudget &&
+                (ctx.sentSettings.commandExecutionEnabled || turn.activeWorkspace != null)) TaskExecutionBudgetLimits.commandCompatible()
+            else budgetLimits ?: TaskExecutionBudgetLimits()
+        val savedBudget = turn.metadata.budget
+        val restoredBudget = when {
+            turn.recoveryBudgetOnly -> null
+            fullAccess && !hasCustomBudget -> savedBudget?.copy(limits = limits, stoppedReason = null)
+            savedBudget?.limits?.unrestricted == true -> savedBudget.copy(
+                limits = limits,
+                stageNumber = savedBudget.stageNumber.coerceIn(1, limits.maxStages),
+                stoppedReason = null
+            )
+            else -> savedBudget
+        }
+        turn.budget = TaskExecutionBudget(limits, restoredBudget, budgetClockMillis)
+        turn.metadata = budgetMetadata(turn, turn.metadata)
+    }
+
+    private suspend fun finishSchedule(
+        ctx: SendTurnContext,
+        conversation: Conversation,
+        assistantId: String,
+        scheduleSession: ChatScheduleSession,
+        call: ChatToolCall?,
+        reasoning: String = ""
+    ) {
+        val turn = ctx.turn
+        val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistantId)
+        reducer.clearTrailingUnpublishedText()
+        reducer.sealTailThinking()
+        if (call != null && call.name in ScheduleTools.names) {
+            executeToolCalls(listOf(call), assistantId, conversation.id, conversation.modelName,
+                ToolCallLoopGuard(MaxConsecutiveIdenticalToolCalls) { isFullAccess() }, ScheduleTools.names)
+        }
+        val reply = turn.scheduleReply ?: scheduleSession.invalid()
+        reducer.replaceFinalText(reply.text, ReplyPhase.Answer)
+        chatRepository.updateMessageWithBlocks(assistantId, reply.text,
+            if (reply.error) MessageStatus.Failed else MessageStatus.Complete, reasoning,
+            replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
+        turn.activeAssistantContent = reply.text
+        turn.outcome = if (reply.error) "Failed" else "Completed"
+        if (!reply.error) ctx.completedAnswer = reply.text
+    }
+
+    private fun buildTaskWindow(session: ActiveTurnSession, prepared: PreparedTaskContext): ChatRequest {
+        val ctx = session.ctx
+        val turn = ctx.turn
+        val rebuilt = cappedModelRequest(ChatRequestFactory.create(session.freshConversation, prepared.messages, null,
+            session.activeProfile.thinkingFormat, session.relevantMemories, session.taskImages, prepared.checkpoint,
+            includeBehaviorPolicy = session.settings.behaviorPolicyEnabled), session.provider)
+        val hasReadableAttachment = prepared.messages.any { it.attachments.any { part -> part.readable } } ||
+            session.history.any { it.conversationId == session.conversation.id && it.attachments.any { part -> part.readable } }
+        val base = if (ctx.externalInput?.screenQuestion == true) rebuilt.copy(
+            tools = emptyList(), toolChoice = null, parallelToolCalls = null,
+            messages = rebuilt.messages + ChatRequestMessage("system", ScreenQuestionPolicy.Guidance))
+        else withWorkspaceToolGuards(attachTaskTools(rebuilt, session.settings, turn.activeWorkspace, session.provider,
+            turn.metadata.effects.isNotEmpty(), session.exactLaunchTarget, includeDeviceTime = turn.conciseVoiceReply,
+            includeAttachmentReader = hasReadableAttachment,
+            includeTaskHistory = prepared.checkpoint != null), turn).let { attached ->
+            val scoped = if (turn.supersededCalendarTimes.isEmpty()) attached else attached.copy(
+                tools = attached.tools.filter { it.name in CalendarCorrectionTools },
+                messages = attached.messages + ChatRequestMessage("system", CalendarCorrectionGuidance))
+            val recovered = scoped.copy(messages = scoped.messages +
+                listOfNotNull(TaskRecoveryGate.Guidance.takeIf { turn.recoveryRequired }?.let { ChatRequestMessage("system", it) }) +
+                session.recoveryEvidence.map { ChatRequestMessage("system", "Read-only recovery evidence (data):\n$it") })
+            val summarized = if (ctx.externalInput?.summarizePage != true) recovered else recovered.copy(
+                messages = recovered.messages + ChatRequestMessage("system", PageSummaryGuidance))
+            if (!turn.conciseVoiceReply) summarized else summarized.copy(
+                messages = summarized.messages + ChatRequestMessage("system", NativeVoiceReplyConstraint))
+        }
+        session.scheduling?.let { return ScheduleTools.scope(rebuilt, it.now) }
+        val scopedBase = when {
+            session.revision -> base.copy(tools = emptyList(), toolChoice = null, parallelToolCalls = null, allowNativeSearch = false)
+            turn.metadata.answeredInput != null -> withoutInputTool(base)
+            else -> base
+        }
+        val task = if (session.searchRejected || ctx.externalInput?.summarizePage == true || turn.supersededCalendarTimes.isNotEmpty() ||
+            turn.recoveryRequired) scopedBase.copy(allowNativeSearch = false) else scopedBase
+        val activeContinuation = ctx.activeContinuation
+        return if (activeContinuation == null) task else task.copy(
+            messages = scopedBase.messages +
+                ChatRequestMessage("system", activeContinuation.systemGuidance) +
+                listOfNotNull(session.submitted?.let { ChatRequestMessage("assistant", it.result(), historical = true) }) +
+                ChatRequestMessage("user", activeContinuation.wireUserTrigger)
+        )
+    }
+
+    private suspend fun prepareInitialTurnRequest(session: ActiveTurnSession): Boolean {
+        val ctx = session.ctx
+        val turn = ctx.turn
+        val request = runCatching {
+            if (ctx.sharedTextSummary) {
+                // Send the entire bounded share in one request without inherited chat context or tools.
+                return@runCatching cappedModelRequest(ChatRequestFactory.create(session.freshConversation, emptyList()).copy(
+                    messages = listOf(
+                        ChatRequestMessage("system", SharedTextSummaryGuidance),
+                        ChatRequestMessage("user", requireNotNull(session.user?.attachmentText))
+                    )), session.provider)
+            }
+            val restored = taskContextManager.restoreWindow(session.conversation.id, session.history)
+            val template = ChatRequestFactory.create(session.freshConversation, emptyList())
+            val initial = contextWork(session.provider, template) { buildTaskWindow(session, restored) }
+            publishContextWindow(turn, initial, session.provider)
+            val prepared = contextWork(session.provider, initial) { taskContextManager.prepare(session.freshConversation, session.history,
+                session.provider, session.apiKey, onCompacting = session.showContextPreparation,
+                projectWindow = { buildTaskWindow(session, it) }) }
+            turn.isContextCompacting = false
+            session.appliedCheckpointBoundary = prepared.checkpoint?.throughMessageId
+            contextWork(session.provider, initial) { buildTaskWindow(session, prepared) }
+        }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            val message = error.userFacingChatError()
+            chatRepository.updateMessage(session.assistant.id, message, MessageStatus.Failed, replyPhase = ReplyPhase.Answer)
+            setError(message, ctx.selectedConversationId)
+            turn.activeAssistantMessageId = null
+            turn.activeDeviceTask = null
+            return false
+        }
+        session.request = request
+        if (session.appliedCheckpointBoundary != null) {
+            contextWork(session.provider, request) { taskContextManager.recordCompaction(request, session.provider) }
+        }
+        publishContextWindow(turn, request, session.provider)
+        return true
+    }
+
+    private suspend fun ActiveTurnSession.finishAnswer(finalContent: String, complete: Boolean) {
+        val turn = ctx.turn
+        val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, assistant.id)
+        reducer.replaceFinalText(finalContent, ReplyPhase.Answer)
+        val blocks = reducer.currentBlocks()
+        mutableActiveTaskSummaries.update { it - conversation.id }
+        chatRepository.updateMessageWithBlocks(assistant.id, finalContent,
+            if (complete) MessageStatus.Complete else MessageStatus.Failed,
+            reasoningContent, replyPhase = ReplyPhase.Answer, blocks = blocks)
+        turn.activeAssistantContent = finalContent
+        turn.outcome = if (turn.recoveryRequired) "Paused" else if (complete) "Completed" else "Failed"
+        if (complete) ctx.completedAnswer = finalContent
+        if (turn.isScreenQuestion && appSettingsStore.state.value.photoAnswerEnabled) {
+            floatingAssistantBridge.updateAnswerBanner(turn.commandRunId, finalContent, streaming = false, error = !complete)
+        }
+        if (complete && !ctx.sharedTextSummary && !turn.isScreenQuestion && ctx.externalInput?.summarizePage != true &&
+            !ctx.isContinuation && ctx.rawText.isNotBlank()) {
+            queueMemorySummary(ctx.rawText, provider, apiKey, freshConversation.modelName, freshConversation.id)
+        }
+    }
+
+    private suspend fun runTurnConversationLoop(session: ActiveTurnSession) {
+        val ctx = session.ctx
+        val turn = ctx.turn
+        val chinese = ctx.chinese
+        val toolCallLoopGuard = ToolCallLoopGuard(MaxConsecutiveIdenticalToolCalls) { isFullAccess() }
+        try {
+            while (true) {
+                compactTurnRequestIfNeeded(session)
+                contextWork(session.provider, session.request) {
+                    taskContextManager.requireFits(session.request, session.conversation.id, session.provider)
+                }
+                val response = awaitModelResponseForRound(session)
+                if (response == null) {
+                    applyCalendarCorrectionRound(session)
+                    continue
+                }
+                // The reply is no longer replaceable once its actions are about to be processed.
+                if (turn.calendarDraft != null) updateTaskPhase(turn, DeviceTaskPhase.Planning)
+                session.content = response.content
+                session.reasoningContent = response.reasoningContent
+                session.scheduling?.takeIf { response.errorMessage == null }?.let { scheduleSession ->
+                    // Reject mixed batches (including commands) before dispatching any action.
+                    finishSchedule(ctx, session.conversation, session.assistant.id, scheduleSession,
+                        response.toolCalls.singleOrNull(), session.reasoningContent)
+                    return
+                }
+                if (!session.searchRejected && session.content.isBlank() && session.reasoningContent.isBlank() &&
+                    response.toolCalls.isEmpty() && response.providerData == null &&
+                    response.errorMessage?.let { session.request.nativeSearchRejected(session.provider, it) } == true) {
+                    // Retry through the normal task budget, keeping the phone and workspace tools available.
+                    session.searchRejected = true
+                    session.request = session.request.copy(allowNativeSearch = false)
+                    continue
+                }
+                if (response.errorMessage?.let(ClarificationTool::unsupported) == true && session.content.isBlank() &&
+                    session.reasoningContent.isBlank() && response.toolCalls.isEmpty() && session.toolResultCount == 0 &&
+                    !session.textOnlyInput && session.request.tools.any { it.name == ClarificationTool.Name }) {
+                    session.textOnlyInput = true
+                    session.request = session.request.copy(tools = emptyList(), toolChoice = null, parallelToolCalls = null,
+                        allowNativeSearch = false,
+                        messages = session.request.messages + ChatRequestMessage("system", ClarificationTool.TextGuidance))
+                    continue
+                }
+                response.errorMessage?.let { rawError ->
+                    turn.failureReason = modelFailureReason(rawError)
+                    val message = ReplyPolicy.errorMessage(rawError, chinese, session.provider, session.request.model)
+                    val visible = ReplyPolicy.interruptedReply(session.content, chinese, session.toolResultCount,
+                        session.closingReason != null, message)
+                    val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, session.assistant.id)
+                    reducer.replaceFinalText(visible, ReplyPhase.Answer)
+                    chatRepository.updateMessageWithBlocks(session.assistant.id, visible, MessageStatus.Failed,
+                        session.reasoningContent, replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
+                    setError(message, ctx.selectedConversationId)
+                    return
+                }
+                val askCall = response.toolCalls.firstOrNull { it.name == ClarificationTool.Name }
+                val tagged = if (session.textOnlyInput && response.toolCalls.isEmpty()) ClarificationTool.fallback(session.content) else null
+                if ((askCall != null || tagged != null) && session.closingReason == null && !ctx.standaloneRequest && !session.revision &&
+                    (session.textOnlyInput || session.request.tools.any { it.name == ClarificationTool.Name })) {
+                    if (!handleClarificationRound(session, response, askCall, tagged)) return
+                } else if (askCall != null || tagged != null && session.textOnlyInput) {
+                    session.finishAnswer(if (chinese) "未重复提问，任务已暂停。" else "Paused to avoid asking again.", false)
+                    return
+                } else if (response.toolCalls.isEmpty()) {
+                    val content = session.content
+                    if (!ctx.sharedTextSummary && content.isBlank() && session.closingReason == null &&
+                        (session.toolResultCount > 0 || session.reasoningContent.isNotBlank())) {
+                        val reason = "The model returned no user-facing conclusion."
+                        session.closingReason = reason
+                        val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, session.assistant.id)
+                        reducer.sealTailThinking()
+                        reducer.setTextPhase(ReplyPhase.Commentary)
+                        chatRepository.updateMessageWithBlocks(session.assistant.id, "", MessageStatus.Complete,
+                            session.reasoningContent, replyPhase = ReplyPhase.Commentary, blocks = reducer.currentBlocks())
+                        session.request = ReplyPolicy.finalization(session.request, reason)
+                    } else {
+                        val finalContent = content.ifBlank {
+                            ReplyPolicy.incompleteResult(chinese, session.toolResultCount, session.closingReason != null)
+                        }
+                        session.finishAnswer(finalContent, complete = content.isNotBlank())
+                        return
+                    }
+                } else if (session.closingReason != null || ctx.sharedTextSummary || session.revision) {
+                    // A provider may ignore tools being disabled. Never execute another action during finalization.
+                    val fallbackText = ReplyPolicy.incompleteResult(chinese, session.toolResultCount, session.closingReason != null)
+                    val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, session.assistant.id)
+                    reducer.replaceFinalText(fallbackText, ReplyPhase.Answer)
+                    chatRepository.updateMessageWithBlocks(session.assistant.id, fallbackText,
+                        MessageStatus.Failed, session.reasoningContent, replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
+                    return
+                } else if (ctx.externalInput?.screenQuestion == true) {
+                    val questionError = if (chinese) "模型未能直接回答截图内容，请重试或更换支持图片的模型。"
+                        else "The model did not answer the screenshot. Retry with an image-capable model."
+                    val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, session.assistant.id)
+                    reducer.replaceFinalText(questionError, ReplyPhase.Answer)
+                    chatRepository.updateMessageWithBlocks(session.assistant.id, questionError,
+                        MessageStatus.Failed, session.reasoningContent, replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
+                    return
+                } else {
+                    if (!handleToolCallsRound(session, response, toolCallLoopGuard)) return
+                }
+                startNextAssistantRound(session)
+            }
+        } catch (throwable: Throwable) {
+            if (throwable is CancellationException) {
+                throw throwable
+            } else {
+                turn.failureReason = modelFailureReason(throwable.message.orEmpty())
+                val message = if (throwable.isModelConnectionFailure()) ReplyPolicy.connectionInterrupted(chinese)
+                else ReplyPolicy.errorMessage(throwable.userFacingChatError(), chinese, session.provider, session.request.model)
+                val visible = ReplyPolicy.interruptedReply(turn.activeAssistantContent, chinese, session.toolResultCount,
+                    session.closingReason != null, message)
+                val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, session.assistant.id)
+                reducer.replaceFinalText(visible, ReplyPhase.Answer)
+                chatRepository.updateMessageWithBlocks(session.assistant.id, visible, MessageStatus.Failed,
+                    turn.activeAssistantReasoningContent, replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
+                setError(message, ctx.selectedConversationId)
+            }
+        }
+    }
+
+    private suspend fun compactTurnRequestIfNeeded(session: ActiveTurnSession) {
+        val ctx = session.ctx
+        val turn = ctx.turn
+        if (ctx.sharedTextSummary || session.closingReason != null) return
+        val shouldCompact = contextWork(session.provider, session.request) {
+            taskContextManager.shouldCompact(session.request, session.provider)
+        }
+        if (!shouldCompact) return
+        // Keep one or two recent native groups whole, including opaque replay state.
+        val retainedStart = contextWork(session.provider, session.request) {
+            taskContextManager.retainedNativeStart(session.request, session.provider)
+        }
+        val protectedId = retainedStart?.let { session.request.messages[it].localMessageId }
+        if (retainedStart != null && protectedId != null) {
+            val stored = chatRepository.getMessages(session.conversation.id).filter { it.id != session.assistant.id }
+            val nativeTail = session.request.messages.drop(retainedStart)
+            fun projectActiveWindow(prepared: PreparedTaskContext): ChatRequest {
+                val protectedIndex = prepared.messages.indexOfFirst { it.id == protectedId }
+                val prefix = if (protectedIndex >= 0) prepared.messages.take(protectedIndex) else prepared.messages
+                val rebuilt = buildTaskWindow(session, prepared.copy(messages = prefix))
+                return com.flowchat.app.domain.chat.ScreenObservationContext.referenceRepeatedControls(
+                    rebuilt.copy(messages = rebuilt.messages + nativeTail))
+            }
+            val prepared = contextWork(session.provider, session.request) {
+                taskContextManager.prepare(session.freshConversation, stored, session.provider, session.apiKey,
+                    protectedMessageId = protectedId, force = true, onCompacting = session.showContextPreparation,
+                    projectWindow = ::projectActiveWindow)
+            }
+            val boundary = prepared.checkpoint?.throughMessageId
+            if (boundary != null && boundary != session.appliedCheckpointBoundary) {
+                val protectedIndex = prepared.messages.indexOfFirst { it.id == protectedId }
+                if (protectedIndex >= 0) {
+                    session.request = contextWork(session.provider, session.request) { projectActiveWindow(prepared) }
+                    session.appliedCheckpointBoundary = boundary
+                }
+            }
+        } else if (retainedStart == null) {
+            val stored = chatRepository.getMessages(session.conversation.id).filter { it.id != session.assistant.id }
+            val prepared = contextWork(session.provider, session.request) {
+                taskContextManager.prepare(session.freshConversation, stored, session.provider, session.apiKey, force = true,
+                    onCompacting = session.showContextPreparation, projectWindow = { buildTaskWindow(session, it) })
+            }
+            if (prepared.checkpoint != null && prepared.checkpoint.throughMessageId != session.appliedCheckpointBoundary) {
+                session.request = contextWork(session.provider, session.request) { buildTaskWindow(session, prepared) }
+                session.appliedCheckpointBoundary = prepared.checkpoint.throughMessageId
+            }
+        }
+        turn.isContextCompacting = false
+        contextWork(session.provider, session.request) { taskContextManager.recordCompaction(session.request, session.provider) }
+        publishContextWindow(turn, session.request, session.provider)
+    }
+
+    private suspend fun awaitModelResponseForRound(session: ActiveTurnSession): AssistantResponseResult? {
+        val turn = session.ctx.turn
+        return AutomationTimings.measure("model.response") {
+            if (session.closingReason != null || !turn.canCorrectCalendarTime()) {
+                collectAssistantResponse(session.request, session.provider, session.apiKey, session.assistant.id,
+                    session.content, session.reasoningContent)
+            } else coroutineScope {
+                val pending = async(start = CoroutineStart.LAZY) {
+                    collectAssistantResponse(session.request, session.provider, session.apiKey, session.assistant.id,
+                        session.content, session.reasoningContent)
+                }
+                turn.calendarResponse = pending
+                try {
+                    pending.await()
+                } catch (cancelled: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    if (turn.pendingCalendarCorrection == null) throw cancelled
+                    null
+                } finally {
+                    turn.calendarResponse = null
+                }
+            }
+        }
+    }
+
+    private suspend fun applyCalendarCorrectionRound(session: ActiveTurnSession) {
+        val turn = session.ctx.turn
+        val conversation = session.conversation
+        currentCoroutineContext().ensureActive()
+        val rawCorrection = requireNotNull(turn.pendingCalendarCorrection)
+        val correction = rawCorrection.trim()
+        val obsolete = requireNotNull(turn.calendarDraft)
+        turn.supersededCalendarTimes += obsolete
+        turn.calendarDraft = null
+        turn.pendingCalendarCorrection = null
+        turn.calendarCorrectionText = correction
+        turn.workspaceCompatibility = null
+        liveReplies.update { it - conversation.id }
+        chatRepository.updateMessage(session.assistant.id, "", MessageStatus.Complete, replyPhase = ReplyPhase.Commentary)
+        chatRepository.appendMessage(conversation.id, MessageRole.User, correction, MessageStatus.Sent, conversation.modelName)
+        updateDraft(conversation.id) { current ->
+            if (current.input == rawCorrection) current.copy(input = "", pendingClearedInputEcho = rawCorrection)
+            else current
+        }
+        val assistant = chatRepository.appendMessage(conversation.id, MessageRole.Assistant, "", MessageStatus.Streaming, conversation.modelName)
+        session.assistant = assistant
+        turn.activeAssistantMessageId = assistant.id
+        initRoundReducer(turn, assistant.id)
+        taskJournal?.attachMessage(turn.commandRunId, assistant.id)
+        session.content = ""
+        session.reasoningContent = ""
+        turn.activeAssistantContent = ""
+        turn.activeAssistantReasoningContent = ""
+        turn.activeAssistantReasoningStartedAt = null
+        turn.activeAssistantReasoningDurationMillis = 0L
+        val stored = chatRepository.getMessages(conversation.id).filter { it.id != assistant.id }
+        val restored = taskContextManager.restoreWindow(conversation.id, stored)
+        session.appliedCheckpointBoundary = restored.checkpoint?.throughMessageId
+        session.request = contextWork(session.provider, session.request) { buildTaskWindow(session, restored) }
+        publishContextWindow(turn, session.request, session.provider)
+    }
+
+    private suspend fun handleClarificationRound(
+        session: ActiveTurnSession,
+        response: AssistantResponseResult,
+        askCall: ChatToolCall?,
+        tagged: String?
+    ): Boolean {
+        val turn = session.ctx.turn
+        val chinese = session.ctx.chinese
+        val conversation = session.conversation
+        val questions = ClarificationTool.parse(askCall?.arguments ?: tagged.orEmpty())
+        if (questions == null || turn.metadata.answeredInput != null) {
+            session.finishAnswer(if (chinese) "模型未能给出有效的问题，请补充你的具体要求。"
+                else "The model could not prepare a valid question. Please add your requirements.", false)
+            return false
+        }
+        val preface = if (tagged != null) "" else session.content
+        val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, session.assistant.id)
+        reducer.replaceFinalText(preface, ReplyPhase.Commentary)
+        liveReplies.update { it - conversation.id }
+        turn.activeAssistantContent = preface
+        chatRepository.updateMessageWithBlocks(session.assistant.id, preface, MessageStatus.Complete,
+            session.reasoningContent, replyPhase = ReplyPhase.Commentary, blocks = reducer.currentBlocks())
+        val value = awaitInput(turn, Clarification(conversation.id, turn.commandRunId, session.assistant.id,
+            inputDestination(session.provider, conversation.modelName), questions))
+        val receipt = chatRepository.appendMessage(conversation.id, MessageRole.Assistant,
+            value.transcript(), MessageStatus.Complete, conversation.modelName)
+        storePreferences(receipt.id, value)
+        val result = value.result()
+        // A mixed batch is never dispatched, even if a write appeared before the question.
+        val tail = if (askCall != null && !session.textOnlyInput && response.toolCalls.all { it.id.isNotBlank() } &&
+            response.toolCalls.distinctBy { it.id }.size == response.toolCalls.size) {
+            listOf(ChatRequestMessage("assistant", preface, session.reasoningContent, toolCalls = response.toolCalls,
+                providerData = response.providerData, localMessageId = session.assistant.id)) +
+                response.toolCalls.map { call -> ChatRequestMessage("tool",
+                    if (call == askCall) result else "Not executed. Reassess after clarification.", toolCallId = call.id) }
+        } else listOf(ChatRequestMessage("assistant", result, historical = true),
+            ChatRequestMessage("user", "Continue the original request using these preferences only."))
+        session.request = withoutInputTool(session.request.copy(messages = session.request.messages + tail))
+        session.toolResultCount++
+        publishContextWindow(turn, session.request, session.provider)
+        return true
+    }
+
+    private suspend fun handleToolCallsRound(
+        session: ActiveTurnSession,
+        response: AssistantResponseResult,
+        toolCallLoopGuard: ToolCallLoopGuard
+    ): Boolean {
+        val turn = session.ctx.turn
+        val chinese = session.ctx.chinese
+        val conversation = session.conversation
+        // Timeline steps and provider results must address each call in this batch unambiguously.
+        val callIds = response.toolCalls.map { it.id }
+        if (callIds.any { it.isBlank() } || callIds.toSet().size != callIds.size) {
+            session.finishAnswer(if (chinese) "模型返回的工具调用标识为空或重复，这批工具未执行。请重试。"
+                else "The model returned missing or duplicate tool call IDs. No tools in this batch were run. Please retry.", false)
+            return false
+        }
+        if (response.toolCalls.any { it.name in UiAutomationToolNames || it.name == AttachmentTools.Read }) {
+            session.toolRoundLimit = maxOf(session.toolRoundLimit, MaxUiAutomationToolCallRounds)
+        }
+        val toolPreface = session.content.takeUnless {
+            response.toolCalls.any { it.name == WorkspaceToolDefinitions.AnswerCompatibility }
+        }.orEmpty()
+        val reducer = turn.activeBlockReducer ?: initRoundReducer(turn, session.assistant.id)
+        if (toolPreface.isBlank()) {
+            reducer.clearTrailingUnpublishedText()
+        }
+        reducer.sealTailThinking()
+        reducer.setTextPhase(ReplyPhase.Commentary)
+        ensureVisibleAssistantSegmentBeforeToolCall(
+            assistantId = session.assistant.id,
+            content = toolPreface,
+            reasoningContent = session.reasoningContent,
+            blocks = reducer.currentBlocks()
+        )
+        val toolResultMessages = executeToolCalls(
+            calls = response.toolCalls,
+            assistantId = session.assistant.id,
+            conversationId = conversation.id,
+            modelName = conversation.modelName,
+            loopGuard = toolCallLoopGuard,
+            allowedTools = session.request.tools.map { it.name }.toSet()
+        )
+        session.toolResultCount += toolResultMessages.size
+        turn.workspaceCompatibilityAnswer?.let { answer ->
+            currentCoroutineContext().ensureActive()
+            session.finishAnswer(answer, complete = true)
+            return false
+        }
+        chatRepository.updateMessageWithBlocks(
+            session.assistant.id,
+            toolPreface,
+            MessageStatus.Complete,
+            session.reasoningContent,
+            replyPhase = ReplyPhase.Commentary,
+            blocks = reducer.currentBlocks()
+        )
+        turn.publicAppHandoff?.let { handoff ->
+            // Stop locally: a provider cannot turn an editor handoff into a call/save.
+            turn.outcome = "Paused"
+            val finalMessage = chatRepository.appendMessage(conversation.id, MessageRole.Assistant,
+                handoff, MessageStatus.Stopped, conversation.modelName)
+            turn.activeAssistantMessageId = finalMessage.id
+            val handoffReducer = initRoundReducer(turn, finalMessage.id)
+            handoffReducer.replaceFinalText(handoff, ReplyPhase.Answer)
+            taskJournal?.attachMessage(turn.commandRunId, finalMessage.id)
+            turn.activeAssistantContent = handoff
+            chatRepository.updateMessageWithBlocks(finalMessage.id, handoff, MessageStatus.Stopped,
+                replyPhase = ReplyPhase.Answer, blocks = handoffReducer.currentBlocks())
+            return false
+        }
+        session.request = com.flowchat.app.domain.chat.ScreenObservationContext.referenceRepeatedControls(
+            com.flowchat.app.domain.chat.ScreenVisionContext.retainRecent(session.request.copy(
+                messages = session.request.messages +
+                    ChatRequestMessage(
+                        role = MessageRole.Assistant.apiRole,
+                        content = toolPreface,
+                        reasoningContent = session.reasoningContent,
+                        toolCalls = response.toolCalls,
+                        providerData = response.providerData,
+                        localMessageId = session.assistant.id
+                    ) +
+                    toolResultMessages
+            )))
+        session.request = withWorkspaceToolGuards(session.request, turn)
+        publishContextWindow(turn, session.request, session.provider)
+        session.toolRounds += 1
+        session.closingReason = when {
+            toolCallLoopGuard.shouldStopAutomation -> "Repeated attempts failed, made no progress, or permission was refused."
+            !isFullAccess() && session.toolRounds >= session.toolRoundLimit -> {
+                checkpointBudget(turn)
+                session.toolRounds = 0
+                null
+            }
+            else -> null
+        }
+        session.closingReason?.let { session.request = ReplyPolicy.finalization(session.request, it) }
+        return true
+    }
+
+    private suspend fun startNextAssistantRound(session: ActiveTurnSession) {
+        val turn = session.ctx.turn
+        val conversation = session.conversation
+        val assistant = chatRepository.appendMessage(
+            conversation.id,
+            MessageRole.Assistant,
+            "",
+            MessageStatus.Streaming,
+            conversation.modelName
+        )
+        session.assistant = assistant
+        turn.activeAssistantMessageId = assistant.id
+        initRoundReducer(turn, assistant.id)
+        taskJournal?.attachMessage(turn.commandRunId, assistant.id)
+        turn.activeAssistantContent = ""
+        turn.activeAssistantReasoningContent = ""
+        turn.activeAssistantReasoningStartedAt = null
+        turn.activeAssistantReasoningDurationMillis = 0L
+        session.content = ""
+        session.reasoningContent = ""
+    }
+
+    private suspend fun handleSendMessageCancellation(ctx: SendTurnContext, cancelled: CancellationException) {
+        val turn = ctx.turn
+        val selectedConversationId = ctx.selectedConversationId
+        val chinese = ctx.chinese
+        val budgetReason = turn.budgetPauseReason ?: (cancelled as? TaskBudgetExceeded)?.reason
+        if (!turn.userStopRequested && cancelled is kotlinx.coroutines.TimeoutCancellationException &&
+            mutableTaskProgress.value[turn.conversationId]?.phase == DeviceTaskPhase.WaitingForModel) {
+            turn.failureReason = "model_timeout"
+        }
+        turn.outcome = when {
+            turn.userStopRequested -> "Stopped"
+            turn.failureReason != null -> "Failed"
+            budgetReason != null || turn.outcome == "Paused" || turn.activeDeviceTask?.interrupted == true -> "Paused"
+            else -> "Interrupted"
+        }
+        turn.activeAssistantMessageId?.let { id -> withLocalFinalization(turn) {
+            val pauseAfterTool = budgetReason != null &&
+                chatRepository.getMessages(selectedConversationId).lastOrNull()?.id != id
+            val targetId = if (pauseAfterTool) chatRepository.appendMessage(selectedConversationId,
+                MessageRole.Assistant, "", MessageStatus.Streaming,
+                chatRepository.getConversation(selectedConversationId)?.modelName.orEmpty()).id
+            else id
+            val stoppedContent = if (budgetReason != null) {
+                turn.budgetPauseReason = budgetReason
+                turn.budget?.halt(budgetReason)
+                listOf(turn.activeAssistantContent.takeUnless { pauseAfterTool }.orEmpty(), budgetPauseMessage(turn))
+                    .filter { it.isNotBlank() }.joinToString("\n\n")
+            } else if (turn.failureReason == "model_timeout") {
+                listOf(turn.activeAssistantContent, if (chinese) "模型请求超时，任务尚未完成。" else "The model request timed out; the task is unfinished.")
+                    .filter { it.isNotBlank() }.joinToString("\n\n")
+            } else stoppedTaskReply(turn.activeAssistantContent, chinese, turn.userStopRequested)
+            val isSystemNotice = budgetReason != null || turn.failureReason == "model_timeout"
+            val reducer = if (pauseAfterTool) {
+                initRoundReducer(turn, targetId).also { it.replaceFinalText(stoppedContent, ReplyPhase.Answer) }
+            } else {
+                (turn.roundReducers[targetId] ?: turn.activeBlockReducer ?: initRoundReducer(turn, targetId)).also {
+                    it.sealTailThinking()
+                    it.currentBlocks().filterIsInstance<MessageBlock.ToolStep>()
+                        .filter { step -> step.status == ToolStepStatus.Running }
+                        .forEach { step ->
+                            val cancelledSummary = ToolStepFormatter.format(
+                                step.toolName,
+                                "",
+                                ToolStepStatus.Cancelled,
+                                toolFormatContext(turn)
+                            )
+                            it.onToolCallFinished(step.callId, ToolStepStatus.Cancelled, cancelledSummary)
+                        }
+                    if (isSystemNotice || (stoppedContent.isNotBlank() && it.currentBlocks().none { block -> block is MessageBlock.Text })) {
+                        it.replaceFinalText(stoppedContent, ReplyPhase.Answer)
+                    }
+                }
+            }
+            chatRepository.updateMessageWithBlocks(targetId, stoppedContent, if (turn.failureReason != null) MessageStatus.Failed else MessageStatus.Stopped,
+                turn.activeAssistantReasoningContent.takeUnless { pauseAfterTool }.orEmpty(),
+                reasoningDurationMillis = turn.activeAssistantReasoningDurationMillis.takeIf { it > 0L && !pauseAfterTool },
+                replyPhase = if (budgetReason != null) ReplyPhase.Answer else null,
+                blocks = reducer.currentBlocks())
+            if (pauseAfterTool && turn.journalStarted) taskJournal?.attachMessage(turn.commandRunId, targetId)
+        } }
+    }
+
+    private suspend fun handleSendMessageFailure(ctx: SendTurnContext, error: Exception) {
+        val turn = ctx.turn
+        val selectedConversationId = ctx.selectedConversationId
+        val chinese = ctx.chinese
+        turn.failureReason = turn.failureReason ?: "execution_failed"
+        val message = error.userFacingChatError()
+        setError(message, selectedConversationId)
+        turn.activeAssistantMessageId?.let { id ->
+            val interruptedText = ReplyPolicy.interruptedReply(turn.activeAssistantContent,
+                chinese, turn.activeDeviceResults.size, false, message)
+            val reducer = (turn.roundReducers[id] ?: turn.activeBlockReducer ?: initRoundReducer(turn, id)).also {
+                it.replaceFinalText(interruptedText, ReplyPhase.Answer)
+            }
+            chatRepository.updateMessageWithBlocks(id, interruptedText,
+                MessageStatus.Failed, turn.activeAssistantReasoningContent,
+                replyPhase = ReplyPhase.Answer, blocks = reducer.currentBlocks())
+        }
+    }
+
+    private suspend fun finalizeSendMessageTurn(ctx: SendTurnContext) {
+        val turn = ctx.turn
+        val selectedConversationId = ctx.selectedConversationId
+        updateTaskPhase(turn, DeviceTaskPhase.CleaningUp)
+        turn.budgetWatchdog?.cancel()
+        turn.budget?.suspendActive()
+        withLocalFinalization(turn) {
+            if (turn.journalStarted || (ctx.externalInput?.screenQuestion != true && turn.commandRunId == taskRunRecords.value[selectedConversationId]?.id)) {
+                saveTurnMetadata(turn, turn.metadata.copy(stopReason =
+                    if (turn.userStopRequested) "user_stopped" else turn.budgetPauseReason?.let { "budget_${it.name}" }
+                        ?: turn.failureReason ?: if (turn.recoveryRequired) turn.lastCommandFailure ?: "recovery_verification_required" else turn.outcome))
+            }
+            if (turn.journalStarted) taskJournal?.state(turn.commandRunId, turn.outcome)
+            if (turn.outcome == "Completed" && !turn.userStopRequested &&
+                turn.failureReason == null && !turn.recoveryRequired) {
+                ctx.completedAnswer?.let { ctx.externalInput?.onCompletedAnswer?.invoke(it) }
+            }
+        }
+        if (!ctx.userStored && ctx.externalInput == null && !ctx.isContinuation && !cleared && selectedConversationId in drafts.value) {
+            updateDraft(selectedConversationId) { current -> current.copy(
+                input = current.input.ifEmpty { ctx.draft.input }, attachments = ctx.attachments + current.attachments,
+                pendingClearedInputEcho = null) }
+        } else if (!ctx.userStored) {
+            ctx.attachments.mapNotNull { it.imagePath }.forEach { imageAttachmentStore?.discardNow(it) }
+        }
     }
 
     private suspend fun collectAssistantResponse(
@@ -3168,8 +3478,9 @@ class ChatTaskRuntime @Inject constructor(
     private suspend fun reserveModelBudget(turn: ConversationTurn, request: ChatRequest, provider: ProviderConfig): ChatRequest {
         currentCoroutineContext().ensureActive()
         requireBudgetBoundary(turn)
-        val outputCap = request.maxTokens ?: DeepSeekContextProfile.resolve(provider, request)?.outputTokens ?: 8_192
-        val capped = if (request.maxTokens == null) request.copy(maxTokens = outputCap) else request
+        val outgoing = taskContextManager.forDispatch(request, provider)
+        val outputCap = outgoing.maxTokens ?: 8_192
+        val capped = if (outgoing.maxTokens == null) outgoing.copy(maxTokens = outputCap) else outgoing
         val estimate = com.flowchat.app.data.chat.ContextBudget.request(capped, provider).toLong() +
             outputCap.coerceAtMost(MaxModelOutputReserveTokens)
         var decision = turn.budget?.reserveModel(estimate) ?: return capped
@@ -4767,7 +5078,7 @@ class ChatTaskRuntime @Inject constructor(
 
 private data class ConversationDraft(
     val input: String = "",
-    val attachment: PendingAttachment? = null,
+    val attachments: List<PendingAttachment> = emptyList(),
     val loading: Boolean = false,
     val error: String? = null,
     val pendingClearedInputEcho: String? = null

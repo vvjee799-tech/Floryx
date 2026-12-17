@@ -51,8 +51,8 @@ class GeminiModelMenuDiagnosticTest {
                 FlowChatTheme(theme.value) {
                     CompositionLocalProvider(LocalDensity provides Density(density, 2f)) {
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background), contentAlignment = Alignment.BottomCenter) {
-                            MessageComposer("", null, false, true, false, listOf(provider), conversation,
-                                {}, {}, {}, {}, {}, onPickAttachment = {}, onClearAttachment = {}, onSelectModel = { _, model -> selected = model },
+                            MessageComposer("", emptyList(), false, true, false, listOf(provider), conversation,
+                                {}, {}, {}, {}, {}, onPickAttachment = {}, onRemoveAttachment = {}, onSelectModel = { _, model -> selected = model },
                                 providerModelOptions = options.value, onOpenModelOptions = { opens++ })
                         }
                     }

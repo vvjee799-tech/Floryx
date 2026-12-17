@@ -61,8 +61,22 @@ class TaskContextManager(
 
     fun contextWindow(request: ChatRequest, provider: ProviderConfig? = null): ContextWindowUsage {
         val limits = limitsFor(request, provider)
-        return ContextWindowUsage(estimator.request(request, provider), limits.hardTokens,
-            modelWindowTokens = limits.modelWindowTokens, outputReserveTokens = limits.outputReserveTokens)
+        val profile = DeepSeekContextProfile.resolve(provider, request)
+        if (profile == null || limits.modelWindowTokens == null) {
+            return ContextWindowUsage(estimator.request(request, provider), limits.hardTokens)
+        }
+        val parts = estimator.breakdown(request, requireNotNull(provider))
+        return ContextWindowUsage(parts.total, profile.windowTokens, modelWindowTokens = profile.windowTokens,
+            outputReserveTokens = profile.outputFor(parts.total), breakdown = parts)
+    }
+
+    /** Only cap the outgoing copy. The next round may have more room after compaction. */
+    fun forDispatch(request: ChatRequest, provider: ProviderConfig): ChatRequest {
+        val profile = DeepSeekContextProfile.resolve(provider, request) ?: return request
+        val used = estimator.request(request, provider)
+        check(used <= profile.inputTokens) { "Context too large. / 上下文过长，请精简后重试。" }
+        val output = profile.outputFor(used)
+        return if (output == request.maxTokens) request else request.copy(maxTokens = output)
     }
 
     /** Restore only the persisted model window for display; never summarize or write from an estimate. */
@@ -245,18 +259,29 @@ class TaskContextManager(
     private fun estimate(messages: List<Message>) = messages.sumOf { message ->
         // Budget the actual inline projection. The full attachment remains stored for read_attachment
         // and source fingerprints; it must not trigger a summary request before a short follow-up.
-        val projected = message.copy(attachmentText = message.attachmentText?.take(ChatRequestFactory.MaxInlineAttachmentCharacters))
+        val limit = ChatRequestFactory.MaxInlineAttachmentCharacters
+        val projected = message.copy(attachmentText = message.attachmentText?.take(limit),
+            additionalAttachments = message.additionalAttachments.map { it.copy(text = it.text?.take(limit)) })
         ContextBudget.text(CheckpointCodec.source(projected).toString()) +
-            if ((message.attachmentText?.length ?: 0) > ChatRequestFactory.MaxInlineAttachmentCharacters) 200 else 0
+            message.attachments.count { (it.text?.length ?: 0) > limit } * 200
     }
 
     private fun summarySource(message: Message): JsonObject = buildJsonObject {
         put("id", message.id); put("role", message.role.name); put("status", message.status.name)
         put("phase", message.replyPhase.name)
         put("content", CheckpointCodec.excerpt(message.content, 6_000))
-        message.attachmentName?.let { put("attachment_name", it) }
-        message.attachmentText?.let { put("attachment_excerpt", CheckpointCodec.excerpt(it, 3_000)) }
-        if (message.attachmentImagePath != null) put("image", "Image attached; pixels unavailable to this summary.")
+        if (message.additionalAttachments.isNotEmpty()) putJsonArray("attachments") {
+            message.attachments.forEachIndexed { index, part -> add(buildJsonObject {
+                put("attachment_index", index)
+                put("name", part.name)
+                part.text?.let { put("excerpt", CheckpointCodec.excerpt(it, 3_000)) }
+                if (part.imagePath != null) put("image", "Image attached; pixels unavailable to this summary.")
+            }) }
+        } else {
+            message.attachmentName?.let { put("attachment_name", it) }
+            message.attachmentText?.let { put("attachment_excerpt", CheckpointCodec.excerpt(it, 3_000)) }
+            if (message.attachmentImagePath != null) put("image", "Image attached; pixels unavailable to this summary.")
+        }
         message.executionContext?.let { put("tool_evidence", CheckpointCodec.excerpt(it, 8_000)) }
     }
 

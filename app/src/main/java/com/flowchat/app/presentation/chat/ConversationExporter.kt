@@ -57,9 +57,9 @@ internal object ConversationExporter {
                 }
                 appendLine(message.content)
             }
-            message.attachmentName?.let {
-                appendLine("\nAttachment: ${it.replace('\n', ' ')}")
-                message.attachmentText?.takeIf(String::isNotBlank)?.let { text ->
+            message.attachments.forEach { part ->
+                appendLine("\nAttachment: ${part.name.replace('\n', ' ')}")
+                part.text?.takeIf(String::isNotBlank)?.let { text ->
                     // Choose a fence longer than any run in user-provided content.
                     val fence = "`".repeat(maxOf(3, Regex("`+").findAll(text).maxOfOrNull { run -> run.value.length + 1 } ?: 3))
                     appendLine("\n${fence}text\n$text\n$fence")

@@ -3,10 +3,17 @@ package com.flowchat.app.data.repository
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.flowchat.app.data.attachment.ImageAttachmentStore
 import com.flowchat.app.data.db.FlowChatDatabase
 import com.flowchat.app.data.db.MessageDao
 import com.flowchat.app.data.db.MessageEntity
+import com.flowchat.app.data.db.toDomain
+import com.flowchat.app.data.db.toEntity
 import com.flowchat.app.diagnostics.nativevoice.completedVoiceReply
+import com.flowchat.app.domain.chat.AttachmentTools
+import com.flowchat.app.domain.chat.ChatRequestFactory
+import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageAttachment
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.model.ReplyPhase
@@ -16,6 +23,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,6 +58,109 @@ class ChatRepositoryTest {
         assertEquals(1, messages.size)
         assertEquals("Hello", messages.single().content)
         assertEquals(MessageRole.User, messages.single().role)
+    }
+
+    @Test
+    fun mixedAttachmentsSurviveStoragePagingAndSendAndAreCleanedUpTogether() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = ImageAttachmentStore(context)
+        val chats = RoomChatRepository(database.conversationDao(), database.messageDao(), store)
+        val chat = chats.createConversation("p1", "test")
+        val first = "attachments/images/first.jpg"
+        val second = "attachments/images/second.png"
+        val files = listOf(first, second).map { ImageAttachmentStore.resolve(context, it) }
+        files.forEachIndexed { index, file ->
+            file.parentFile!!.mkdirs()
+            file.writeBytes(byteArrayOf(index.toByte()))
+        }
+        val parts = listOf(
+            MessageAttachment("first.jpg", imagePath = first, mimeType = "image/jpeg"),
+            MessageAttachment("notes.txt", "first document"),
+            MessageAttachment("second.png", imagePath = second, mimeType = "image/png"),
+            MessageAttachment("long.txt", "x".repeat(6000) + "LAST_PAGE")
+        )
+        val user = chats.appendMessage(chat.id, MessageRole.User, "compare", MessageStatus.Sent, "test",
+            attachmentName = parts.first().name, attachmentImagePath = first, attachmentMimeType = "image/jpeg",
+            additionalAttachments = parts.drop(1))
+        val messages = chats.getMessages(chat.id)
+        assertEquals(parts, messages.single().attachments)
+        val request = ChatRequestFactory.create(chat, messages, imageAttachments = store.loadRecent(messages))
+        val turn = request.messages.last { it.role == "user" }
+        assertEquals(2, turn.images.size)
+        val body = requireNotNull(turn.content)
+        assertTrue(body.contains("first document"))
+        assertTrue(body.contains("attachment_index=\"3\""))
+        assertTrue("LAST_PAGE" !in body)
+        val args = """{"message_id":"ID","attachment_index":3,"offset":6000}""".replace("ID", user.id)
+        assertTrue("LAST_PAGE" in AttachmentTools.read(args, chat.id, messages))
+        assertTrue("LAST_PAGE" !in AttachmentTools.read(args, "other", messages))
+        chats.deleteConversation(chat.id)
+        assertTrue(files.none { it.exists() })
+    }
+
+    @Test
+    fun malformedMultipartEntityDecodesSafelyAndSingleAdditionalAttachmentSurvivesRoundTrip() {
+        val corrupted = MessageEntity(
+            id = "m-corrupt",
+            conversationId = "c1",
+            role = MessageRole.User.name,
+            content = "hello",
+            attachmentName = "fallback.txt",
+            attachmentText = "{not valid json",
+            reasoningContent = "",
+            reasoningDurationMillis = 0L,
+            status = MessageStatus.Sent.name,
+            modelName = "test",
+            createdAt = 1L,
+            updatedAt = 1L,
+            attachmentMimeType = "application/vnd.floryx.attachments+json"
+        )
+        val decodedCorrupt = corrupted.toDomain()
+        assertEquals("fallback.txt", decodedCorrupt.attachmentName)
+        assertTrue(decodedCorrupt.additionalAttachments.isEmpty())
+
+        val nullPayload = corrupted.copy(id = "m-null", attachmentText = null)
+        val decodedNull = nullPayload.toDomain()
+        assertEquals("fallback.txt", decodedNull.attachmentName)
+        assertNull(decodedNull.attachmentText)
+
+        val singleAdditional = Message(
+            id = "m-single",
+            conversationId = "c1",
+            role = MessageRole.User,
+            content = "check",
+            additionalAttachments = listOf(MessageAttachment("only.txt", text = "content", mimeType = "text/plain"))
+        )
+        val roundTripped = singleAdditional.toEntity().toDomain()
+        assertEquals(singleAdditional.attachments, roundTripped.attachments)
+    }
+
+    @Test
+    fun recentImageBudgetKeepsTheWholeLatestSelectionAndHistoricalText() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = ImageAttachmentStore(context)
+        val chat = repository.createConversation("p1", "test")
+        val paths = (0..8).map { "attachments/images/batch-$it.jpg" }
+        val files = paths.map { ImageAttachmentStore.resolve(context, it) }
+        try {
+            files.forEach { file ->
+                file.parentFile!!.mkdirs()
+                java.io.RandomAccessFile(file, "rw").use { it.setLength(ImageAttachmentStore.MaxImageBytes.toLong()) }
+            }
+            repository.appendMessage(chat.id, MessageRole.User, "old text", MessageStatus.Sent, "test",
+                attachmentImagePath = paths.first())
+            repository.appendMessage(chat.id, MessageRole.User, "latest", MessageStatus.Sent, "test",
+                attachmentImagePath = paths[1], additionalAttachments = paths.drop(2).map { MessageAttachment(it, imagePath = it) })
+            val messages = repository.getMessages(chat.id)
+            val images = store.loadRecent(messages, includePixels = false)
+            val turns = ChatRequestFactory.create(chat, messages, imageAttachments = images).messages.filter { it.role == "user" }
+            assertTrue(turns.first().images.isEmpty())
+            assertTrue(turns.first().content.orEmpty().startsWith("old text"))
+            assertTrue("omitted" in turns.first().content.orEmpty())
+            assertEquals(8, turns.last().images.size)
+        } finally {
+            files.forEach { it.delete() }
+        }
     }
 
     @Test

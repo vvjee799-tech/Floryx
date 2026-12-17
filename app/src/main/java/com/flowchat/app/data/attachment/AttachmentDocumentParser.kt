@@ -14,6 +14,7 @@ import org.w3c.dom.Node
 enum class AttachmentReadFailure {
     UnsupportedType,
     TooLarge,
+    BatchTooLarge,
     EmptyContent,
     InvalidImage,
     ImageDimensionsTooLarge,

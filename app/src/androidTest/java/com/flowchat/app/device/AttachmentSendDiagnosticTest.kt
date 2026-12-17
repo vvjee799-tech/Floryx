@@ -21,6 +21,7 @@ import com.flowchat.app.diagnostics.AttachmentDiagnosticsEntryPoint
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.model.ProviderConfig
+import com.flowchat.app.presentation.chat.AttachmentSource
 import dagger.hilt.android.EntryPointAccessors
 import java.io.File
 import java.net.InetAddress
@@ -58,7 +59,8 @@ class AttachmentSendDiagnosticTest {
         val openedIntents = mutableListOf<Intent>()
         val picker = object : Instrumentation.ActivityMonitor() {
             override fun onStartActivity(intent: Intent): Instrumentation.ActivityResult? {
-                if (intent.action != Intent.ACTION_OPEN_DOCUMENT) return null
+                if (intent.action != Intent.ACTION_OPEN_DOCUMENT &&
+                    intent.action != AttachmentSource.Image.pickerIntent(context).action) return null
                 openedIntents += Intent(intent)
                 val selection = requireNotNull(nextSelection)
                 return Instrumentation.ActivityResult(Activity.RESULT_OK,
@@ -83,6 +85,8 @@ class AttachmentSendDiagnosticTest {
         fun choose(uri: Uri, mime: String) {
             nextSelection = uri to mime
             compose.onNodeWithContentDescription(context.getString(R.string.upload_file)).performClick()
+            val label = if (mime.startsWith("image/")) R.string.attachment_image else R.string.attachment_file
+            compose.onNodeWithText(context.getString(label)).performClick()
             compose.waitForIdle()
         }
 
@@ -147,13 +151,14 @@ class AttachmentSendDiagnosticTest {
             }
             assertTrue(openedIntents.isNotEmpty())
             assertTrue(openedIntents.all { intent -> intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES).orEmpty().contains("image/*") })
-            results += "picker: images and documents offered together PASS"
+            results += "file picker: supported document and image types offered PASS"
 
             // Exercise the actual Android picker too; previous selections isolate each file type via ActivityResult.
             sample("picker-image.png", "image/png", instrumentation.context.assets.open("attachments/sample.png").use { it.readBytes() })
             instrumentation.removeMonitor(picker)
             automation.serviceInfo = automation.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
             compose.onNodeWithContentDescription(context.getString(R.string.upload_file)).performClick()
+            compose.onNodeWithText(context.getString(R.string.attachment_file)).performClick()
             val deadline = android.os.SystemClock.uptimeMillis() + 10_000
             while (automation.rootInActiveWindow?.packageName?.toString() != "com.android.documentsui" && android.os.SystemClock.uptimeMillis() < deadline) {
                 android.os.SystemClock.sleep(100)

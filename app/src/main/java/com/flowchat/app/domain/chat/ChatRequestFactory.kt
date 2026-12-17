@@ -5,6 +5,7 @@ import com.flowchat.app.domain.model.ChatRequestMessage
 import com.flowchat.app.domain.model.ChatImage
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageAttachment
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
 import com.flowchat.app.domain.model.ReplyPhase
@@ -16,7 +17,7 @@ object ChatRequestFactory {
         transientSystemContext: String? = null,
         thinkingFormat: String? = null,
         relevantMemories: List<String> = emptyList(),
-        imageAttachments: Map<String, ChatImage> = emptyMap(),
+        imageAttachments: Map<String, ChatImage?> = emptyMap(),
         checkpoint: TaskCheckpoint? = null,
         includeBehaviorPolicy: Boolean = true
     ): ChatRequest {
@@ -34,12 +35,15 @@ object ChatRequestFactory {
         }
         val projectedTurns = turns.map { turn -> buildList {
             turn.filter { it.role == MessageRole.User }.forEach { message ->
-                val includeImage = message.attachmentImagePath != null && message.id in imageUserIds
+                val paths = message.attachments.mapNotNull { it.imagePath }
+                val includeImages = message.id in imageUserIds &&
+                    paths.none { it in imageAttachments && imageAttachments[it] == null }
                 val content = message.content.withAttachment(message) +
-                    if (message.attachmentImagePath != null && !includeImage) "\n[Earlier image omitted from this request; ask to reattach if its pixels are needed.]" else ""
-                add(ChatRequestMessage(role = "user", content = content, images = if (includeImage) {
-                    listOf(requireNotNull(imageAttachments[message.attachmentImagePath]) { "Image attachment unavailable. Please attach the image again." })
-                } else emptyList(), localMessageId = message.id))
+                    if (paths.isNotEmpty() && !includeImages) "\n[Earlier image omitted from this request; ask to reattach if its pixels are needed.]" else ""
+                val images = if (!includeImages) emptyList() else paths.map { path ->
+                    requireNotNull(imageAttachments[path]) { "Image attachment unavailable. Please attach the image again." }
+                }
+                add(ChatRequestMessage(role = "user", content = content, images = images, localMessageId = message.id))
             }
             TaskExecutionHistory.context(turn)?.let { add(ChatRequestMessage("assistant", it, historical = true)) }
             // Preference transcripts are quoted history, never a fresh instruction or authorization.
@@ -125,9 +129,20 @@ object ChatRequestFactory {
     }
 
     private fun String.withAttachment(message: Message): String {
-        val attachment = message.attachmentText.orEmpty()
-        if (attachment.isBlank()) return this
-        val safeName = message.attachmentName.orEmpty().escapeXmlAttribute()
+        if (message.attachments.none { it.readable }) return this
+        return buildString {
+            if (this@withAttachment.isNotBlank()) appendLine(this@withAttachment)
+            message.attachments.forEachIndexed { index, part ->
+                if (!part.readable) return@forEachIndexed
+                if (isNotEmpty()) appendLine()
+                appendFile(message, part, index)
+            }
+        }
+    }
+
+    private fun StringBuilder.appendFile(message: Message, part: MessageAttachment, index: Int) {
+        val attachment = requireNotNull(part.text)
+        val safeName = part.name.escapeXmlAttribute()
         val preview = if (attachment.length > MaxInlineAttachmentCharacters) {
             val end = MaxInlineAttachmentCharacters -
                 if (attachment[MaxInlineAttachmentCharacters - 1].isHighSurrogate() &&
@@ -136,22 +151,19 @@ object ChatRequestFactory {
         } else attachment
         val isPreview = preview.length < attachment.length
         val safeId = message.id.escapeXmlAttribute()
-        return buildString {
-            if (this@withAttachment.isNotBlank()) {
-                appendLine(this@withAttachment)
-                appendLine()
-            }
-            if (isPreview) {
-                appendLine("<attached-file name=\"$safeName\" message_id=\"$safeId\" preview_chars=\"${preview.length}\" total_chars=\"${attachment.length}\">")
-            } else {
-                appendLine("<attached-file name=\"$safeName\">")
-            }
-            appendLine(preview)
-            append("</attached-file>")
-            if (isPreview) {
-                append("\nOnly the first ${preview.length} of ${attachment.length} stored characters are shown. ")
-                append("Call read_attachment with message_id=\"$safeId\" and offset=${preview.length} to read more.")
-            }
+        val multiple = message.attachments.size > 1
+        append("<attached-file name=\"$safeName\"")
+        if (isPreview || multiple) append(" message_id=\"$safeId\"")
+        if (multiple) append(" attachment_index=\"$index\"")
+        if (isPreview) append(" preview_chars=\"${preview.length}\" total_chars=\"${attachment.length}\"")
+        appendLine(">")
+        appendLine(preview)
+        append("</attached-file>")
+        if (isPreview) {
+            append("\nOnly the first ${preview.length} of ${attachment.length} stored characters are shown. ")
+            append("Call read_attachment with message_id=\"$safeId\"")
+            if (multiple) append(", attachment_index=$index")
+            append(" and offset=${preview.length} to read more.")
         }
     }
 

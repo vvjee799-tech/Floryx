@@ -19,7 +19,7 @@ data class ChatUiState(
     val hasOlderMessages: Boolean = false,
     val providers: List<ProviderConfig> = emptyList(),
     val input: String = "",
-    val pendingAttachment: PendingAttachment? = null,
+    val pendingAttachments: List<PendingAttachment> = emptyList(),
     val isAttachmentLoading: Boolean = false,
     val isStreaming: Boolean = false,
     val contextWindow: ContextWindowUsage? = null,
@@ -55,7 +55,9 @@ data class ChatUiState(
     val pendingDeviceActionConfirmation: DeviceActionConfirmationUi? = null,
     val awaitingConfirmationConversationId: String? = null,
     val errorMessage: String? = null
-)
+) {
+    val pendingAttachment get() = pendingAttachments.firstOrNull()
+}
 
 data class TaskRecoveryUi(val runId: String, val pendingCount: Int, val canAcknowledge: Boolean,
     val pendingTools: List<String> = emptyList())
@@ -65,8 +67,33 @@ data class PendingAttachment(
     val text: String = "",
     val imagePath: String? = null,
     val mimeType: String? = null,
-    val sharedTextDestination: com.flowchat.app.domain.sharing.SharedTextDestination? = null
-)
+    val sharedTextDestination: com.flowchat.app.domain.sharing.SharedTextDestination? = null,
+    val imageBytes: Long = 0,
+    val id: String = java.util.UUID.randomUUID().toString()
+) {
+    fun stored() = com.flowchat.app.domain.model.MessageAttachment(name, text.takeIf { it.isNotEmpty() }, imagePath, mimeType)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PendingAttachment) return false
+        return name == other.name &&
+            text == other.text &&
+            imagePath == other.imagePath &&
+            mimeType == other.mimeType &&
+            sharedTextDestination == other.sharedTextDestination &&
+            imageBytes == other.imageBytes
+    }
+
+    override fun hashCode(): Int {
+        var result = name.hashCode()
+        result = 31 * result + text.hashCode()
+        result = 31 * result + (imagePath?.hashCode() ?: 0)
+        result = 31 * result + (mimeType?.hashCode() ?: 0)
+        result = 31 * result + (sharedTextDestination?.hashCode() ?: 0)
+        result = 31 * result + imageBytes.hashCode()
+        return result
+    }
+}
 
 data class UsageAccessPermissionRequestUi(
     val toolName: String

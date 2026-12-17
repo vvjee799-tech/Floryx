@@ -41,22 +41,47 @@ class ImageAttachmentStore @Inject constructor(@ApplicationContext private val c
         } else save(context, "Screenshot.jpg", bytes)
     }
 
-    suspend fun loadRecent(messages: List<Message>): Map<String, ChatImage> = withContext(Dispatchers.IO) {
-        messages.filter { it.status !in setOf(MessageStatus.Failed, MessageStatus.Stopped) }
-            .filter { it.role == MessageRole.User }.takeLast(5)
-            .mapNotNull { it.attachmentImagePath }.distinct().associateWith { path ->
-                val file = resolve(context, path)
-                check(file.isFile && file.length() in 1L..MaxImageBytes.toLong()) { "Image attachment unavailable. Please attach the image again." }
-                val mime = if (file.extension == "png") "image/png" else "image/jpeg"
-                ChatImage(mime, Base64.getEncoder().encodeToString(file.readBytes()))
+    /** Reserve space for the newest turn first. A null entry marks older pixels intentionally omitted. */
+    suspend fun loadRecent(messages: List<Message>, includePixels: Boolean = true): Map<String, ChatImage?> =
+        withContext(Dispatchers.IO) {
+            val turns = messages.filter { it.role == MessageRole.User &&
+                it.status != MessageStatus.Failed && it.status != MessageStatus.Stopped }.takeLast(5)
+            var remaining = MaxBatchBytes.toLong()
+            buildMap {
+                for (message in turns.asReversed()) {
+                    val paths = message.attachments.mapNotNull { it.imagePath }.distinct().filterNot { containsKey(it) }
+                    if (paths.isEmpty()) continue
+                    val files = paths.associateWith { resolve(context, it) }
+                    val size = files.values.sumOf { it.length() }
+                    if (size > remaining && message !== turns.last()) {
+                        paths.forEach { put(it, null) }
+                        remaining = 0
+                        continue
+                    }
+                    check(size <= remaining) { "Image attachments too large." }
+                    remaining -= size
+                    for ((path, file) in files) {
+                        val mime = if (file.extension == "png") "image/png" else "image/jpeg"
+                        val encoded = if (!includePixels) "" else {
+                            check(file.isFile && file.length() in 1L..MaxImageBytes.toLong()) {
+                                "Image attachment unavailable. Please attach the image again."
+                            }
+                            Base64.getEncoder().encodeToString(file.readBytes())
+                        }
+                        put(path, ChatImage(mime, encoded))
+                    }
+                }
             }
-    }
+        }
+
+    fun imageBytes(path: String): Long = resolve(context, path).length()
 
     suspend fun discard(path: String) = withContext(Dispatchers.IO) { runCatching { resolve(context, path).delete() }; Unit }
 
     fun discardNow(path: String) { runCatching { resolve(context, path).delete() } }
 
     companion object {
+        const val MaxBatchBytes = 16 * 1024 * 1024
         const val MaxImageBytes = 2 * 1024 * 1024
         const val MaxImageEdge = 2048
         private const val Directory = "attachments/images"

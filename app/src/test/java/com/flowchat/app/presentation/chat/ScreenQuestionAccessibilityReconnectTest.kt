@@ -300,6 +300,106 @@ class ScreenQuestionAccessibilityReconnectTest {
         if (savedPath != null) store.discardNow(savedPath)
     }
 
+    @Test
+    fun androidRunCommandWithUiAutomatorIsRejectedWithoutTriggeringAccessibilityLostPause() = runTest(dispatcher) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.applicationInfo.nativeLibraryDir = context.filesDir.absolutePath
+        val provider = ProviderConfig(
+            id = "provider-1",
+            displayName = "Test",
+            baseUrl = "https://example.test/v1",
+            defaultModel = "test-model"
+        )
+        val conversation = Conversation(id = "uiautomator-guard", providerId = provider.id, modelName = provider.defaultModel)
+        val chats = InMemoryChatRepo(conversation)
+        var shellStartCalls = 0
+        val gateway = object : DeviceAssistantGateway {
+            override val connectionState = MutableStateFlow(
+                ShizukuConnectionState(
+                    ShizukuConnectionStatus.ConnectedAdb,
+                    capabilities = DeviceCapability.entries.toSet()
+                )
+            )
+            override val accessibilityState = MutableStateFlow(
+                AccessibilityConnectionState(AccessibilityConnectionStatus.Connected, enabled = true)
+            )
+            override val safetyState = MutableStateFlow(
+                com.flowchat.app.domain.device.DeviceSafetyState(screenLocked = false, screenInteractive = true)
+            )
+            override fun refreshConnection() = Unit
+            override fun requestPermission() = Unit
+            override suspend fun getDeviceStatus() = DeviceToolResult(true, "ok")
+            override suspend fun getForegroundApp() = DeviceToolResult(true, "ok")
+            override suspend fun setScreenBrightness(percent: Int) = DeviceToolResult(true, "ok")
+            override suspend fun setMediaVolume(percent: Int) = DeviceToolResult(true, "ok")
+            override suspend fun forceStopApp(appName: String) = DeviceToolResult(true, "ok")
+            override suspend fun enablePowerMode() = DeviceToolResult(true, "ok")
+            override suspend fun startShellCommand(command: String, workingDirectory: String, timeoutSeconds: Int): com.flowchat.app.domain.terminal.CommandSnapshot {
+                shellStartCalls++
+                return com.flowchat.app.domain.terminal.CommandSnapshot("unexpected", command, com.flowchat.app.domain.terminal.CommandEnvironment.Android, workingDirectory)
+            }
+        }
+        val client = object : ChatCompletionClient {
+            val requests = mutableListOf<ChatRequest>()
+            override fun streamChat(request: ChatRequest, provider: ProviderConfig, apiKey: String?) = flow {
+                requests += request
+                if (requests.size == 1) {
+                    emit(ChatDelta.ToolCalls(listOf(ChatToolCall(
+                        "cmd-1",
+                        com.flowchat.app.domain.terminal.TerminalToolDefinitions.Run,
+                        """{"command":"uiautomator dump /sdcard/window.xml","environment":"android"}"""
+                    ))))
+                    emit(ChatDelta.Done)
+                } else {
+                    emit(ChatDelta.Content("改用内置界面读取。"))
+                    emit(ChatDelta.Done)
+                }
+            }
+        }
+        val terminal = com.flowchat.app.data.terminal.TerminalManager(
+            context,
+            com.flowchat.app.data.terminal.LinuxRuntime(context),
+            gateway
+        )
+        val settings = AppSettingsStore(AppSettings(
+            powerModeEnabled = true,
+            commandExecutionEnabled = true,
+            executionPermissionMode = com.flowchat.app.domain.device.ExecutionPermissionMode.FullAccess,
+            memoryEnabled = false,
+            installId = "test-install"
+        ))
+        val runtime = ChatTaskRuntime(
+            chatRepository = chats,
+            providerRepository = SingleProviderRepo(provider),
+            chatClient = client,
+            appUsageReader = UnusedAppUsageReader(),
+            appLauncher = UnusedAppLauncher(),
+            deviceAssistantGateway = gateway,
+            promptProfileRepository = DefaultPromptRepo(),
+            memoryRepository = EmptyMemoryRepo(),
+            appSettingsStore = settings,
+            terminalManager = terminal,
+            contextDispatcher = dispatcher
+        ).also { runtimes += it }
+        backgroundScope.launch { runtime.uiState.collect {} }
+        advanceUntilIdle()
+
+        runtime.selectConversation(conversation.id)
+        runtime.updateInput("读取当前屏幕元素")
+        runtime.send()
+        advanceUntilIdle()
+
+        assertEquals(0, shellStartCalls)
+        assertEquals(2, client.requests.size)
+        val toolResponse = client.requests[1].messages.last { it.role == "tool" }.content.orEmpty()
+        assertTrue(toolResponse.contains("use_device_ui_tools"))
+        assertTrue(toolResponse.contains("observe_screen"))
+        val assistant = runtime.uiState.value.messages.last { it.role == MessageRole.Assistant }
+        assertEquals(MessageStatus.Complete, assistant.status)
+        assertEquals("改用内置界面读取。", assistant.content)
+        assertTrue(!runtime.uiState.value.deviceTaskPaused)
+    }
+
     private class InMemoryChatRepo(initial: Conversation) : ChatRepository {
         private val conversations = linkedMapOf(initial.id to initial)
         private val conversationsFlow = MutableStateFlow(listOf(initial))
@@ -329,12 +429,12 @@ class ScreenQuestionAccessibilityReconnectTest {
         override suspend fun appendMessage(
             conversationId: String, role: MessageRole, content: String, status: MessageStatus,
             modelName: String?, attachmentName: String?, attachmentText: String?,
-            attachmentImagePath: String?, attachmentMimeType: String?
+            attachmentImagePath: String?, attachmentMimeType: String?, additionalAttachments: List<com.flowchat.app.domain.model.MessageAttachment>
         ): Message {
             val created = Message(
                 conversationId = conversationId, role = role, content = content, status = status,
                 modelName = modelName, attachmentName = attachmentName, attachmentText = attachmentText,
-                attachmentImagePath = attachmentImagePath, attachmentMimeType = attachmentMimeType
+                attachmentImagePath = attachmentImagePath, attachmentMimeType = attachmentMimeType, additionalAttachments = additionalAttachments
             )
             messages.getOrPut(conversationId) { mutableListOf() }.add(created)
             messageFlows.getOrPut(conversationId) { MutableStateFlow(emptyList()) }.value = messages[conversationId].orEmpty().toList()

@@ -2,6 +2,7 @@ package com.flowchat.app.domain.repository
 
 import com.flowchat.app.domain.model.Conversation
 import com.flowchat.app.domain.model.Message
+import com.flowchat.app.domain.model.MessageAttachment
 import com.flowchat.app.domain.model.MessageBlock
 import com.flowchat.app.domain.model.MessageRole
 import com.flowchat.app.domain.model.MessageStatus
@@ -64,7 +65,8 @@ interface ChatRepository {
         attachmentName: String? = null,
         attachmentText: String? = null,
         attachmentImagePath: String? = null,
-        attachmentMimeType: String? = null
+        attachmentMimeType: String? = null,
+        additionalAttachments: List<MessageAttachment> = emptyList()
     ): Message
     suspend fun updateMessage(
         id: String,

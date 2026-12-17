@@ -3,10 +3,8 @@
 package com.flowchat.app.presentation.schedule
 
 import android.Manifest
-import android.content.Intent
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -50,6 +48,12 @@ import com.flowchat.app.domain.schedule.*
 import com.flowchat.app.presentation.chat.ChatViewModel
 import com.flowchat.app.presentation.common.FlowSheetHeader
 import com.flowchat.app.presentation.common.FlowToggleRow
+import com.flowchat.app.presentation.common.GuidedFeature
+import com.flowchat.app.presentation.common.GuidedPermissionAction
+import com.flowchat.app.presentation.common.PermissionGuideDialog
+import com.flowchat.app.presentation.common.PermissionGuideSnapshot
+import com.flowchat.app.presentation.common.PermissionSettingsNavigator
+import com.flowchat.app.presentation.common.buildPermissionGuideState
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -59,6 +63,18 @@ import java.time.format.TextStyle
 import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private sealed interface PendingScheduleAction {
+    val targetPlan: Schedule
+
+    data class TogglePlan(val plan: Schedule) : PendingScheduleAction {
+        override val targetPlan: Schedule = plan.copy(enabled = true)
+    }
+
+    data class SavePlan(val original: Schedule?, val plan: Schedule) : PendingScheduleAction {
+        override val targetPlan: Schedule = plan
+    }
+}
 
 private enum class Page(val title: Int) {
     Week(R.string.schedule_title), List(R.string.schedule_all), History(R.string.schedule_history)
@@ -99,19 +115,33 @@ fun ScheduleScreen(
     var confirmRun by remember { mutableStateOf<Schedule?>(null) }
     var confirmDelete by remember { mutableStateOf<Schedule?>(null) }
     var notifications by remember { mutableStateOf(false) }
+    var pendingSchedule by remember { mutableStateOf<PendingScheduleAction?>(null) }
+    var scheduleGuideSession by rememberSaveable { mutableIntStateOf(0) }
+    var completedScheduleSession by remember { mutableIntStateOf(-1) }
+    var scheduleGuideError by remember { mutableStateOf(false) }
+    var notificationRequestStartedAt by remember { mutableLongStateOf(0L) }
     val host = remember { SnackbarHostState() }
+    fun message(id: Int) = Toast.makeText(context, id, Toast.LENGTH_SHORT).show()
+    fun openExactSettings(): Boolean =
+        PermissionSettingsNavigator.openExactAlarmSettings(context).also { launched ->
+            if (!launched) message(R.string.schedule_exact_error)
+        }
+    fun openNotificationSettings(): Boolean =
+        PermissionSettingsNavigator.openNotificationSettings(context).also { launched ->
+            if (!launched) message(R.string.schedule_exact_error)
+        }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         notifications = NotificationManagerCompat.from(context).areNotificationsEnabled()
-    }
-    fun message(id: Int) = Toast.makeText(context, id, Toast.LENGTH_SHORT).show()
-    fun openSettings(action: String) {
-        try {
-            context.startActivity(Intent(action, Uri.fromParts("package", context.packageName, null)))
-        } catch (_: Exception) { message(R.string.schedule_exact_error) }
+        if (!notifications && SystemClock.elapsedRealtime() - notificationRequestStartedAt < 350L) {
+            val opened = PermissionSettingsNavigator.openNotificationSettings(context)
+            if (pendingSchedule != null) scheduleGuideError = !opened
+            else if (!opened) message(R.string.schedule_exact_error)
+        }
     }
     LifecycleResumeEffect(Unit) {
         now = LocalDateTime.now()
         notifications = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        vm.refresh()
         onPauseOrDispose {}
     }
     LaunchedEffect(Unit) {
@@ -141,6 +171,64 @@ fun ScheduleScreen(
     fun skip(plan: Schedule) {
         detailId = null
         vm.skip(plan)
+    }
+    fun executePendingSchedule(action: PendingScheduleAction) {
+        when (action) {
+            is PendingScheduleAction.TogglePlan ->
+                vm.save(action.plan, action.plan.copy(enabled = true)) {}
+            is PendingScheduleAction.SavePlan -> vm.save(action.original, action.plan) { saved ->
+                if (editingId == null) input = ""
+                editing = false
+                saved.nextDay?.let { selected = it; page = Page.Week }
+            }
+        }
+    }
+    fun requestEnableOrSave(action: PendingScheduleAction) {
+        val plan = action.targetPlan
+        if (!plan.enabled) {
+            executePendingSchedule(action)
+            return
+        }
+        val currentExact = exact
+        val currentNotifications = NotificationManagerCompat.from(context).areNotificationsEnabled().also {
+            notifications = it
+        }
+        val guide = buildPermissionGuideState(
+            feature = GuidedFeature.Schedule,
+            snapshot = PermissionGuideSnapshot(
+                exactAlarmGranted = currentExact,
+                notificationsGranted = currentNotifications,
+                sdkInt = Build.VERSION.SDK_INT
+            ),
+            scheduleRequiresNotify = plan.notify
+        )
+        if (!guide.shouldPrompt) {
+            executePendingSchedule(action)
+        } else {
+            scheduleGuideSession += 1
+            scheduleGuideError = false
+            pendingSchedule = action
+        }
+    }
+    val scheduleGuideState = pendingSchedule?.let { action ->
+        buildPermissionGuideState(
+            feature = GuidedFeature.Schedule,
+            snapshot = PermissionGuideSnapshot(
+                exactAlarmGranted = exact,
+                notificationsGranted = notifications,
+                sdkInt = Build.VERSION.SDK_INT
+            ),
+            scheduleRequiresNotify = action.targetPlan.notify
+        )
+    }
+    LaunchedEffect(pendingSchedule, scheduleGuideSession, scheduleGuideState?.allItemsGranted) {
+        val action = pendingSchedule ?: return@LaunchedEffect
+        if (scheduleGuideState?.allItemsGranted == true && completedScheduleSession != scheduleGuideSession) {
+            completedScheduleSession = scheduleGuideSession
+            pendingSchedule = null
+            scheduleGuideError = false
+            executePendingSchedule(action)
+        }
     }
     var opened by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(initialPlan, book.plans) {
@@ -277,7 +365,9 @@ fun ScheduleScreen(
                             FlowToggleRow(plan.title, (if (!plan.enabled) stringResource(
                                 if (ended) R.string.schedule_ended else R.string.schedule_paused) + " · " else "") +
                                 frequency(plan.days) + " · " + clock(plan.minute, plan.subMinuteMillis), plan.enabled, { enabled ->
-                                if (ended && enabled) edit(plan) else vm.save(plan, plan.copy(enabled = enabled)) {}
+                                if (ended && enabled) edit(plan)
+                                else if (enabled) requestEnableOrSave(PendingScheduleAction.TogglePlan(plan))
+                                else vm.save(plan, plan.copy(enabled = false)) {}
                             })
                         }
                         HorizontalDivider(color = colors.outlineVariant)
@@ -291,12 +381,12 @@ fun ScheduleScreen(
                 }
                 if (page != Page.History) {
                     if (!exact && Build.VERSION.SDK_INT >= 31) item {
-                        TextButton(onClick = { openSettings(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM) }) {
+                        TextButton(onClick = { openExactSettings() }) {
                             Text(stringResource(R.string.schedule_permissions))
                         }
                     }
                     if (!notifications && book.plans.any { it.notify }) item {
-                        TextButton(onClick = { openSettings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS) }) {
+                        TextButton(onClick = { openNotificationSettings() }) {
                             Text(stringResource(R.string.schedule_allow_notifications))
                         }
                     }
@@ -315,7 +405,8 @@ fun ScheduleScreen(
                 plan.nextAt()?.let { Text(stringResource(R.string.schedule_next_time, stamp(it)), color = colors.tertiary) }
                 FlowToggleRow(stringResource(R.string.schedule_enabled), null, plan.enabled, {
                     if (it && plan.days == 0 && plan.at(plan.startDay) <= System.currentTimeMillis()) edit(plan)
-                    else vm.save(plan, plan.copy(enabled = it)) {}
+                    else if (it) requestEnableOrSave(PendingScheduleAction.TogglePlan(plan))
+                    else vm.save(plan, plan.copy(enabled = false)) {}
                 })
                 book.runs.filter { it.planId == plan.id }.maxByOrNull { it.startedAt }?.let { run ->
                     RunRow(run, plan, true, { open(run) }) { confirmRun = it }
@@ -338,17 +429,42 @@ fun ScheduleScreen(
     if (editing) {
         val original = book.plans.find { it.id == editingId }
         if (editingId == null || original != null) ScheduleEditor(chat, original, input, date, exact,
-            onExact = { if (Build.VERSION.SDK_INT >= 31) openSettings(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM) },
+            onExact = { if (Build.VERSION.SDK_INT >= 31) openExactSettings() },
             onDismiss = { editing = false }, onOpenModels = onOpenModels,
             onSave = { plan ->
-                vm.save(original, plan) { saved ->
-                    if (editingId == null) input = ""
-                    editing = false
-                    saved.nextDay?.let { selected = it; page = Page.Week }
-                    if (saved.notify && !notifications && Build.VERSION.SDK_INT >= 33)
-                        request.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
+                requestEnableOrSave(PendingScheduleAction.SavePlan(original, plan))
             })
+    }
+    if (scheduleGuideState != null) {
+        PermissionGuideDialog(
+            state = scheduleGuideState,
+            launchError = scheduleGuideError,
+            onAction = { item ->
+                val launched = when (item.action) {
+                    GuidedPermissionAction.OpenExactAlarmSettings ->
+                        PermissionSettingsNavigator.openExactAlarmSettings(context)
+                    GuidedPermissionAction.RequestOrOpenNotifications -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationRequestStartedAt = SystemClock.elapsedRealtime()
+                            request.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            true
+                        } else {
+                            PermissionSettingsNavigator.openNotificationSettings(context)
+                        }
+                    }
+                    GuidedPermissionAction.OpenOverlaySettings,
+                    GuidedPermissionAction.OpenAccessibilitySettings,
+                    GuidedPermissionAction.RequestShizukuOrRoot,
+                    GuidedPermissionAction.OpenShizukuApp,
+                    GuidedPermissionAction.None -> false
+                }
+                scheduleGuideError = !launched
+            },
+            onDismiss = {
+                pendingSchedule = null
+                scheduleGuideError = false
+            }
+        )
     }
     (confirmDelete ?: confirmRun)?.let { plan ->
         val deleting = confirmDelete != null

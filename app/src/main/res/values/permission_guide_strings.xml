@@ -1,0 +1,64 @@
+<resources>
+    <string name="permission_guide_title">Permissions needed for %1$s</string>
+    <string name="permission_guide_feature_floating_ball">Floating ball</string>
+    <string name="permission_guide_feature_photo_answer">Answer mode</string>
+    <string name="permission_guide_feature_power_mode">Phone control</string>
+    <string name="permission_guide_feature_background_execution">Background execution</string>
+    <string name="permission_guide_feature_schedule">Scheduled tasks</string>
+
+    <plurals name="permission_guide_subtitle_remaining">
+        <item quantity="one">%1$d required permission remaining. This feature will turn on automatically once granted.</item>
+        <item quantity="other">%1$d required permissions remaining. This feature will turn on automatically once granted.</item>
+    </plurals>
+    <string name="permission_guide_subtitle_optional">Required permissions are ready. You can finish optional setup or enable now.</string>
+    <string name="permission_guide_subtitle_unsupported">System requirements are not met on this device. Review the details below.</string>
+
+    <string name="permission_guide_badge_required">Required</string>
+    <string name="permission_guide_badge_optional">Optional</string>
+    <string name="permission_guide_status_granted">Enabled</string>
+    <string name="permission_guide_status_unsupported">Unsupported</string>
+    <string name="permission_guide_status_connecting">Connecting…</string>
+
+    <string name="permission_guide_action_open">Enable</string>
+    <string name="permission_guide_action_authorize">Authorize</string>
+    <string name="permission_guide_action_open_shizuku">Open Shizuku</string>
+    <string name="permission_guide_action_download_shizuku">Get Shizuku</string>
+
+    <string name="permission_guide_name_overlay">Display over other apps</string>
+    <string name="permission_guide_purpose_overlay">Show the floating ball, quick panel, and answer banner over other apps</string>
+    <string name="permission_guide_name_accessibility">Accessibility service</string>
+    <string name="permission_guide_purpose_accessibility">Read visible controls, capture screen content, and perform automated actions</string>
+    <string name="permission_guide_name_shizuku">Shizuku access</string>
+    <string name="permission_guide_purpose_shizuku">Enables brightness, volume, force-stop, and Android shell tools</string>
+    <string name="permission_guide_name_root">Root access</string>
+    <string name="permission_guide_purpose_root">Provides superuser control; required for background execution display</string>
+    <string name="permission_guide_name_exact_alarm">Alarms &amp; reminders</string>
+    <string name="permission_guide_purpose_exact_alarm">Ensures scheduled tasks trigger on time without system delay</string>
+    <string name="permission_guide_name_notifications">Notifications</string>
+    <string name="permission_guide_purpose_notifications">Notifies you when scheduled tasks finish or need attention</string>
+    <string name="permission_guide_name_android15">Android 15 or higher</string>
+    <string name="permission_guide_purpose_android15">Background execution display requires virtual display support from Android 15+</string>
+
+    <string name="permission_guide_hint_overlay">Tap Enable, find Floryx in the list, and turn on "Allow display over other apps".</string>
+    <string name="permission_guide_hint_accessibility">Tap Enable, open "Downloaded apps" or "Installed services", select Floryx, and turn it on.</string>
+    <string name="permission_guide_hint_accessibility_android11">Screen capture for Answer mode requires Android 11 or higher.</string>
+    <string name="permission_guide_hint_shizuku_not_installed">Shizuku is not installed. Install and start Shizuku, then return to authorize.</string>
+    <string name="permission_guide_hint_shizuku_not_running">Open Shizuku and start its service via wireless debugging or Root, then return.</string>
+    <string name="permission_guide_hint_shizuku_permission_required">Tap Authorize and choose "Allow always" in the Shizuku prompt.</string>
+    <string name="permission_guide_hint_shizuku_permission_denied">Shizuku access was denied. Open Shizuku → Authorized applications and enable Floryx.</string>
+    <string name="permission_guide_hint_shizuku_connecting">Connecting to Shizuku service, please wait…</string>
+    <string name="permission_guide_hint_shizuku_unsupported">Installed Shizuku version is unsupported. Please update Shizuku.</string>
+    <string name="permission_guide_hint_root_required">Tap Authorize and grant superuser access to Floryx in your Root manager.</string>
+    <string name="permission_guide_hint_root_denied">Root access was denied or unavailable. Grant Floryx access in your Root manager and ensure Root mode is selected.</string>
+    <string name="permission_guide_hint_exact_alarm">Tap Enable and turn on "Allow setting alarms and reminders" for Floryx.</string>
+    <string name="permission_guide_hint_notifications">Tap Enable to allow notifications; if blocked by the system, turn on "Allow notifications" in Settings.</string>
+    <string name="permission_guide_hint_background_android15">Current Android version is below Android 15; background execution display is unavailable.</string>
+
+    <string name="permission_guide_sync_floating_ball_note">Floating ball will also be enabled automatically so you can long-press it to use Answer mode.</string>
+    <string name="permission_guide_launch_failed">Could not open the system settings page automatically. Please enable the permission manually in Settings.</string>
+
+    <string name="permission_guide_cancel">Not now</string>
+    <string name="permission_guide_got_it">Got it</string>
+    <string name="permission_guide_primary_open">Open settings</string>
+    <string name="permission_guide_confirm_accessibility_only">Enable with Accessibility</string>
+</resources>

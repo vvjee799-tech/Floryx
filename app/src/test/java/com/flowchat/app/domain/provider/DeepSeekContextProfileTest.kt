@@ -10,7 +10,8 @@ class DeepSeekContextProfileTest {
     private val request = ChatRequest("deepseek-flash", listOf(ChatRequestMessage("user", "hello")), 0.7, 1.0, null)
 
     @Test fun knownModelsAndOfficialPathsAreRecognizedWithoutUsingDisplayNames() {
-        for (model in listOf("deepseek-flash", "deepseek-v4-pro", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp")) {
+        for (model in listOf("deepseek-flash", "deepseek-v4-pro", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp",
+            "deepseek-v4.1-flash-1214")) {
             for (path in listOf("", "/", "/v1", "/v1/", "/beta/")) {
                 val selected = provider.copy(baseUrl = "https://api.deepseek.com$path")
                 val profile = requireNotNull(DeepSeekContextProfile.resolve(selected, request.copy(model = model)))
@@ -23,7 +24,8 @@ class DeepSeekContextProfileTest {
     @Test fun thirdPartyV41AndKnownVersionedAliasesUseTheSameCapacityWithoutRewritingModelIds() {
         val models = listOf("deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "deepseek-v4-pro-0813",
             "deepseek-v4-flash-0731", "DeepSeek-V4.1-Flash-1017", "deepseek-ai/DeepSeek-V4.1-Flash",
-            "deepseek/deepseek-v4.1-flash-1017", "DeepSeek-Flash")
+            "deepseek/deepseek-v4.1-flash-1017", "DeepSeek-Flash", "deepseek/deepseek-flash",
+            "deepseek-v4.1-flash-1214", "deepseek-ai/DeepSeek-V4.1-Flash-1214", "deepseek/deepseek-v4.1-flash-1214")
         val urls = listOf("https://gateway.test/v1", "https://gateway.test:8443/custom/compatible-mode/v1",
             "https://openrouter.ai/api/v1", "https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
             "http://127.0.0.1:8181/v1")
@@ -32,7 +34,7 @@ class DeepSeekContextProfileTest {
             val selected = request.copy(model = model)
             val profile = requireNotNull(DeepSeekContextProfile.resolve(gateway, selected))
             assertEquals(1_000_000, profile.windowTokens)
-            assertEquals(884_464, profile.inputTokens)
+            assertEquals(941_808, profile.inputTokens)
             assertEquals(model, selected.toOpenAiRequest(gateway).model)
             assertEquals(65_536, selected.toOpenAiRequest(gateway).maxTokens)
         }
@@ -43,7 +45,8 @@ class DeepSeekContextProfileTest {
             "https://gateway.test/v1#fragment", "not a URL", "https://api.anthropic.com", "https://generativelanguage.googleapis.com")
         urls.forEach { assertNull(it, DeepSeekContextProfile.resolve(provider.copy(baseUrl = it), request)) }
         listOf("deepseek-chat", "deepseek-reasoner", "deepseek-v3.2", "deepseek-r1", "deepseek-v5", "deepseek/flash",
-            "deepseek-v4.1-pro", "deepseek-v4.1-flash-free", "deepseek-v4.1-flash-distill", "not-deepseek-v4.1-flash").forEach {
+            "deepseek-v4.1-pro", "deepseek-v4.1-flash-free", "deepseek-v4.1-flash-distill", "not-deepseek-v4.1-flash",
+            "deepseek-ai/DeepSeek-V4.1-Flash-1214-32k").forEach {
             for (url in listOf(provider.baseUrl, "https://gateway.test/v1")) {
                 assertNull(it, DeepSeekContextProfile.resolve(provider.copy(baseUrl = url), request.copy(model = it)))
             }
@@ -66,7 +69,7 @@ class DeepSeekContextProfileTest {
                 val profile = requireNotNull(DeepSeekContextProfile.resolve(endpoint, selected))
                 assertEquals(expected, profile.outputTokens)
                 assertEquals(expected, selected.toOpenAiRequest(endpoint).maxTokens)
-                assertEquals(1_000_000 - expected - 50_000, profile.inputTokens)
+                assertEquals(1_000_000 - minOf(expected, 8_192) - 50_000, profile.inputTokens)
             }
         }
     }

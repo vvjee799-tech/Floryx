@@ -212,7 +212,7 @@ class ChatOptimizationDiagnosticTest {
                             bottomBar = {
                                 MessageComposer(
                                     value = "",
-                                    pendingAttachment = null,
+                                    pendingAttachments = emptyList(),
                                     isAttachmentLoading = false,
                                     enabled = true,
                                     isStreaming = false,
@@ -224,7 +224,7 @@ class ChatOptimizationDiagnosticTest {
                                     onThinkingEnabledChange = {},
                                     onThinkingEffortChange = {},
                                     onPickAttachment = {},
-                                    onClearAttachment = {},
+                                    onRemoveAttachment = {},
                                     onSelectModel = { _, _ -> },
                                     imeVisibleOverride = expanded.value
                                 )

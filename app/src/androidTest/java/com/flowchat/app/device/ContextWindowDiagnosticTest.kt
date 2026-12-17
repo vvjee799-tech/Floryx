@@ -75,10 +75,11 @@ class ContextWindowDiagnosticTest {
         InstrumentationRegistry.getArguments().getString("runContextWindowDiagnostics") == "true"
     )
 
-    @Test fun deepSeekPopupSeparatesModelCapacityInputBudgetAndOutputReserve() {
+    @Test fun deepSeekPopupShowsFullCapacityAcrossOutputSettings() {
         enabled()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val usage = mutableStateOf(ContextWindowUsage(100_000, 884_464, modelWindowTokens = 1_000_000, outputReserveTokens = 65_536))
+        val usage = mutableStateOf(ContextWindowUsage(100_000, 1_000_000, modelWindowTokens = 1_000_000,
+            outputReserveTokens = 65_536, breakdown = com.flowchat.app.domain.model.ContextBreakdown(2_000, 80_000, 18_000)))
         val appearance = mutableStateOf(AppAppearance.Light)
         val fontScale = mutableStateOf(1f)
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -95,24 +96,24 @@ class ContextWindowDiagnosticTest {
             } }
             compose.onNodeWithTag("context_window_indicator").performClick()
             compose.onNodeWithTag("context_window_popup").assertIsDisplayed()
-            compose.onNodeWithText("11%", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("100k / 884.5k").assertIsDisplayed()
-            assertTrue(compose.onAllNodesWithText(context.getString(R.string.context_window_model, "1M")).fetchSemanticsNodes().isEmpty())
-            assertTrue(compose.onAllNodesWithText(context.getString(R.string.context_window_output_reserve, "65.5k")).fetchSemanticsNodes().isEmpty())
+            compose.onNodeWithText(context.getString(R.string.context_window_used, 10)).assertIsDisplayed()
+            compose.onNodeWithText("~100K / 1M").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.context_system)).assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.context_messages)).assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.context_tools)).assertIsDisplayed()
+            compose.onNodeWithText("~80K").assertIsDisplayed()
             screenshot("deepseek-light-popup.png")
             compose.runOnIdle {
                 appearance.value = AppAppearance.Dark
                 fontScale.value = 1.3f
-                usage.value = usage.value.copy(totalTokens = 818_928, outputReserveTokens = 131_072)
+                usage.value = usage.value.copy(outputReserveTokens = 131_072)
             }
-            compose.onNodeWithText("12%", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("100k / 818.9k").assertIsDisplayed()
-            assertTrue(compose.onAllNodesWithText(context.getString(R.string.context_window_output_reserve, "131.1k")).fetchSemanticsNodes().isEmpty())
+            compose.onNodeWithText(context.getString(R.string.context_window_used, 10)).assertIsDisplayed()
+            compose.onNodeWithText("~100K / 1M").assertIsDisplayed()
             screenshot("deepseek-dark-large-font-popup.png")
-            compose.runOnIdle { usage.value = usage.value.copy(totalTokens = 941_808, outputReserveTokens = 8_192) }
-            compose.onNodeWithText("11%", substring = true).assertIsDisplayed()
-            compose.onNodeWithText("100k / 941.8k").assertIsDisplayed()
-            assertTrue(compose.onAllNodesWithText(context.getString(R.string.context_window_output_reserve, "8.2k")).fetchSemanticsNodes().isEmpty())
+            compose.runOnIdle { usage.value = usage.value.copy(outputReserveTokens = 8_192) }
+            compose.onNodeWithText(context.getString(R.string.context_window_used, 10)).assertIsDisplayed()
+            compose.onNodeWithText("~100K / 1M").assertIsDisplayed()
         }
     }
 
@@ -144,11 +145,11 @@ class ContextWindowDiagnosticTest {
                         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
                             contentAlignment = Alignment.BottomCenter) {
                             Box(if (narrow.value) Modifier.width(320.dp) else Modifier.fillMaxWidth()) {
-                                MessageComposer(input.value, null, false, true, false, listOf(provider), conversation.value,
+                                MessageComposer(input.value, emptyList(), false, true, false, listOf(provider), conversation.value,
                                     { input.value = it }, {}, {}, { enabled ->
                                         thinkingChanges++
                                         conversation.value = conversation.value.copy(enableThinking = enabled)
-                                    }, {}, onPickAttachment = {}, onClearAttachment = {}, onSelectModel = { _, _ -> },
+                                    }, {}, onPickAttachment = {}, onRemoveAttachment = {}, onSelectModel = { _, _ -> },
                                     contextWindow = usage.value, imeVisibleOverride = true)
                             }
                         }

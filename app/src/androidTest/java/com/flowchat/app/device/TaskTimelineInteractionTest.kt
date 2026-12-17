@@ -88,8 +88,8 @@ class TaskTimelineInteractionTest {
                             )
                         },
                         bottomBar = {
-                            MessageComposer("", null, false, true, running.value, emptyList(), conversation,
-                                {}, {}, {}, {}, {}, onPickAttachment = {}, onClearAttachment = {}, onSelectModel = { _, _ -> })
+                            MessageComposer("", emptyList(), false, true, running.value, emptyList(), conversation,
+                                {}, {}, {}, {}, {}, onPickAttachment = {}, onRemoveAttachment = {}, onSelectModel = { _, _ -> })
                         }
                     ) { padding ->
                         val reply = Message("reply", conversation.id, MessageRole.Assistant, "",
